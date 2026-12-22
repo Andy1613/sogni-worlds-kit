@@ -6,6 +6,7 @@ import { filmId, resolveWorldId, shown, worldFile } from '../lib/paths.js';
 import { readPlan } from '../lib/plan.js';
 import { readJson, sha256, writeJson } from '../lib/files.js';
 import { maskOutline, readMask } from '../lib/outline.js';
+import { currentSelectionInputs, selectionAction, samPrompt } from '../lib/selection-state.js';
 import { connect, describeBilling, downloadResult, RefusedError, safeError, waitForProject, watchRefusals } from '../lib/sogni.js';
 import { log } from '../lib/log.js';
 import { nextStep } from './status.js';
@@ -20,39 +21,6 @@ export const usage = `node world select [world] [--only <place>-<object> ...] [-
 
 export const SAM_MODEL = 'sam3_image_segment_bf16';
 export const SAM_LONG_EDGE = 1536;
-
-/** The SAM 3 prompt for an object's `select`: clicks (one object) or text (every match, e.g. a flock). */
-export function samPrompt(select) {
-  const points = [
-    ...(select.positive ?? []).map(([x, y]) => ({ x, y, label: 'positive' })),
-    ...(select.negative ?? []).map(([x, y]) => ({ x, y, label: 'negative' })),
-  ];
-  const boxes = select.box ? [{ x0: select.box[0], y0: select.box[1], x1: select.box[2], y1: select.box[3] }] : undefined;
-  if (select.text) return { text: select.text, ...(boxes ? { boxes } : {}), threshold: select.threshold ?? 0.5, maxInstances: select.instances ?? 16 };
-  return { points, ...(boxes ? { boxes } : {}), threshold: select.threshold ?? 0.5, multimask: true, maxInstances: 1 };
-}
-
-/** What an outline was made from: the clicks and the still. A change means it must be made again. */
-export function selectionInputsHash(select, stillSha256) {
-  return sha256(JSON.stringify({ prompt: samPrompt(select), cleanup: select.cleanup ?? null, still: stillSha256 }));
-}
-
-/**
- * Should this object be selected (again)? `previous` is its selections/<key>.json;
- * `current` is { inputsHash, prompt, stillSha256 } for the clicks and still now.
- * Returns 'resume' | 'select' | 'skip' | 'unknown' (a submit whose outcome is unknown).
- */
-export function selectionAction(previous, current, { named = false, redo = false } = {}) {
-  if (previous?.status === 'submitted' && previous.projectId) return 'resume';
-  if (previous?.status === 'submitting' && !previous.projectId && !redo && !named) return 'unknown';
-  if (!previous || redo || named) return 'select';
-  const changed = previous.inputsHash
-    ? previous.inputsHash !== current.inputsHash
-    // Outlines made before hashes were recorded: compare the prompt and still they were made from.
-    : JSON.stringify(previous.prompt) !== JSON.stringify(current.prompt) || previous.stillSha256 !== current.stillSha256;
-  if (changed) return 'select';
-  return previous.status === 'completed' || previous.status === 'failed' ? 'skip' : 'select';
-}
 
 /** The still, resampled once (Lanczos) so its long edge is 1536 px — SAM reads at most 2048. */
 async function samSource(paths, place) {
@@ -103,8 +71,9 @@ export async function run(argv) {
       const previous = existsSync(file) ? readJson(file) : null;
       const stillPath = worldFile(paths, place.still, `places.${place.id}.still`);
       const stillSha256 = existsSync(stillPath) ? sha256(readFileSync(stillPath)) : null;
-      const inputsHash = stillSha256 ? selectionInputsHash(object.select, stillSha256) : null;
-      const action = selectionAction(previous, { inputsHash, prompt: samPrompt(object.select), stillSha256 }, { named: only.has(key), redo: values.redo });
+      const current = currentSelectionInputs(object.select, stillSha256);
+      const inputsHash = current.inputsHash;
+      const action = selectionAction(previous, current, { named: only.has(key), redo: values.redo });
       if (action === 'unknown') {
         throw new Error(`${key}: the last run stopped while submitting, so whether Sogni received it is unknown. Check your recent jobs at https://app.sogni.ai, then select it again: node world select ${id} --only ${key}`);
       }

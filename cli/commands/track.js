@@ -5,12 +5,12 @@ import { parse } from '../index.js';
 import { readPlan, filmsOf } from '../lib/plan.js';
 import { filmId, loopId, resolveWorldId, shown } from '../lib/paths.js';
 import { readJson, sha256, sha256File, writeJson } from '../lib/files.js';
+import { currentSelectionInputs, staleSelection } from '../lib/selection-state.js';
 import { approvedTake, listTakes } from '../lib/takes.js';
 import { acquireRenderLock } from '../lib/renderlock.js';
 import { probeTrackingVideo } from '../lib/media.js';
 import { connect, describeBilling, downloadResult, RefusedError, safeError, waitForProject, watchRefusals } from '../lib/sogni.js';
 import { log } from '../lib/log.js';
-import { samPrompt } from './select.js';
 import { maskIntact, maskVideoOutlines, outlineBox, outlinesIntact, SAM_VIDEO_MODEL, TRACE_VERSION, trackingArtifactsAvailable, trackingAttempt, trackingSource, trackingSourceFile,
   validateTrackingReceipt, videoSelectionAction, videoSelectionHash, videoSelectionPrompt } from '../lib/video-selection.js';
 
@@ -251,7 +251,9 @@ export async function run(argv) {
       let near = null;
       try {
         const still = existsSync(join(paths.selections, key + '.json')) ? readJson(join(paths.selections, key + '.json')) : null;
-        if (still?.status === 'completed' && JSON.stringify(still.prompt) === JSON.stringify(samPrompt(object.select))) near = outlineBox(still.outline);
+        const stillPath = place.still ? join(paths.dir, place.still) : null;
+        const stillSha256 = stillPath && existsSync(stillPath) ? sha256File(stillPath) : null;
+        if (still?.status === 'completed' && !staleSelection(still, currentSelectionInputs(object.select, stillSha256))) near = outlineBox(still.outline);
       } catch { near = null; }
       const previous = unfinishedAttempt(paths, key) ?? latestAttempt(paths, key, inputsHash);
       const action = videoSelectionAction(previous?.journal, inputsHash, { redo: values.redo });

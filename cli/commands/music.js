@@ -12,6 +12,7 @@ import { levelAudio } from '../lib/finish.js';
 import { loudness } from '../lib/screen.js';
 import { probe } from '../lib/media.js';
 import { INSTRUMENTAL_SECTIONS, MUSIC_MODELS, musicModel, renderAudio, writeBytes } from '../lib/audio.js';
+import { musicInputs, staleAudio } from '../lib/audio-freshness.js';
 
 export const MUSIC_LUFS = -18;
 
@@ -87,7 +88,15 @@ export async function run(argv) {
     }
   }
   const existing = existsSync(journalPath) ? readJson(journalPath) : null;
-  if (existing?.status === 'completed' && existing.mp3 && existsSync(join(dir, existing.mp3))) {
+  const inputs = musicInputs(music);
+  const stale = staleAudio(existing, inputs, existing?.mp3 ? join(dir, existing.mp3) : null);
+  if (stale && !values.retake) {
+    log.info(`Music inputs changed (${stale.join('; ')}); keeping the previous take and composing again`);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    for (const name of ['music.json', 'music.raw.mp3', 'music.mp3']) {
+      if (existsSync(join(dir, name))) renameSync(join(dir, name), join(dir, `${stamp}.${name}${name.endsWith('.json') ? '.old' : ''}`));
+    }
+  } else if (existing?.status === 'completed' && existing.mp3 && existsSync(join(dir, existing.mp3))) {
     log.ok(`The music is made: ${shown(join(dir, existing.mp3))}`);
     log.next(nextStep(id));
     return 0;
@@ -115,7 +124,7 @@ export async function run(argv) {
     const quote = await musicEstimate(session, music).catch(() => null);
     log.step(`Composing ${seconds} s with ${model.id}${quote ? ` · about $${Number(quote.usd).toFixed(3)}${session.billing.mode === 'subscription' ? ' of plan value' : ''}` : ''}`);
     const { journal, bytes } = await renderAudio({ session, journalPath, request, contentType: 'audio/mpeg',
-      record: { prompt: music.prompt, seconds, credit: music.credit ?? 'Music made with Sogni', account: session.username }, say: text => log.dim(text) });
+      record: { prompt: music.prompt, seconds, ...(inputs ? { inputsHash: inputs.inputsHash } : {}), credit: music.credit ?? 'Music made with Sogni', account: session.username }, say: text => log.dim(text) });
     const raw = join(dir, 'music.raw.mp3');
     writeBytes(raw, bytes);
     const out = join(dir, 'music.mp3');

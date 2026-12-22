@@ -16,9 +16,10 @@
 // re-rendered file can never inherit an approval it did not earn.
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { readJson, sha256File, writeJson } from './files.js';
+import { readJson, sha256, sha256File, writeJson } from './files.js';
 import { ROOT } from './paths.js';
-import { isDraft } from './seedance.js';
+import { MODEL } from './h3.js';
+import { filmPrompt, isDraft, isPartnerFilm } from './seedance.js';
 
 export const VERDICTS = ['approved', 'rejected', 'passed'];
 
@@ -116,7 +117,32 @@ export function listTakes(paths, film, verdicts = readVerdicts(paths), notes = r
       const screen = existsSync(files.screen) ? readJson(files.screen) : null;
       const sha = journal.sha256 ?? null;
       const rendered = Object.fromEntries((journal.references ?? []).filter(r => r.role !== 'keyframe').map(r => [r.role, r.sha256]));
-      const stale = Boolean(ends) && ['first', 'last'].some(role => ends[role] && rendered[role] && ends[role] !== rendered[role]);
+      const staleReasons = [];
+      if (ends) for (const role of ['first', 'last']) {
+        if (ends[role] && rendered[role] && ends[role] !== rendered[role]) staleReasons.push(`${role} picture changed`);
+      }
+      if (filmPlan && journal.status !== 'failed') {
+        const promptSha = filmPrompt(filmPlan);
+        // Receipts made before promptSha256 existed still carry the sent prompt;
+        // derive its fingerprint at read time instead of rewriting project data.
+        const renderedPromptSha = journal.promptSha256 ?? (journal.prompt ? sha256(journal.prompt) : null);
+        if (renderedPromptSha && renderedPromptSha !== sha256(promptSha)) staleReasons.push('render prompt changed');
+        for (const field of ['kind', 'from', 'to', 'object']) {
+          if (journal[field] && filmPlan[field] && journal[field] !== filmPlan[field]) staleReasons.push(`${field} changed`);
+        }
+        const currentModel = isPartnerFilm(filmPlan.model) ? filmPlan.model : MODEL;
+        if (journal.model && journal.model !== currentModel) staleReasons.push('model changed');
+        if (journal.frames && filmPlan.frames && journal.frames !== filmPlan.frames) staleReasons.push('duration changed');
+        const currentPushIn = filmPlan.kind === 'crossing' && filmPlan.pushIn ? filmPlan.pushIn : null;
+        if (JSON.stringify(journal.pushIn ?? null) !== JSON.stringify(currentPushIn)) staleReasons.push('push-in changed');
+        const currentKeyframes = (filmPlan.keyframes ?? []).map(k => {
+          const file = k.image ? join(paths.dir, k.image) : null;
+          return { role: 'keyframe', path: k.image, frame: k.frame, sha256: file && existsSync(file) ? sha256File(file) : null };
+        });
+        const oldKeyframes = (journal.references ?? []).filter(r => r.role === 'keyframe').map(({ role, path, frame, sha256 }) => ({ role, path, frame, sha256 }));
+        if (JSON.stringify(oldKeyframes) !== JSON.stringify(currentKeyframes)) staleReasons.push('keyframes changed');
+      }
+      const stale = staleReasons.length > 0;
       return {
         film,
         take,
@@ -125,6 +151,7 @@ export function listTakes(paths, film, verdicts = readVerdicts(paths), notes = r
         screen,
         sha,
         stale,
+        staleReasons,
         verdict: sha ? verdicts[sha] ?? null : null,
         notes: sha ? notes[sha] ?? [] : [],
       };
