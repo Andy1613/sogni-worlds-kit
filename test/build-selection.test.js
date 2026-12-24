@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { buildWorld } from '../cli/commands/build.js';
@@ -86,4 +86,53 @@ test('build omits a stale outline while reusing already-finished films', async (
   writeFileSync(still, originalStill);
   writeFileSync(join(paths.build, 'films', 'a-door.mp4'), 'changed build output');
   assert.equal(buildIsStale(paths, plan), true, 'changed encoded output is not treated as a fresh build');
+});
+
+test('removed route outputs do not make a rebuilt world stale when deleted', async () => {
+  const paths = pathsAt(tempDir('build-removed-route'), 'removed-route-build');
+  mkdirSync(paths.stills, { recursive: true });
+  for (const [id, background] of [['a', '#335577'], ['b', '#775533']]) {
+    await sharp({ create: { width: 192, height: 128, channels: 3, background } }).png().toFile(join(paths.stills, `${id}.png`));
+  }
+  const plan = {
+    id: 'removed-route-build', title: 'Removed route build', order: 'linear', music: null,
+    places: [
+      { id: 'a', still: 'stills/a.png', objects: [{ id: 'bridge', goes: 'b', film: { frames: 24 } }] },
+      { id: 'b', still: 'stills/b.png', loop: { frames: 24 }, objects: [] },
+    ],
+  };
+  const addTake = async film => {
+    const video = join(paths.renders, film, 'take-1.mp4');
+    await syntheticVideo(video, { source: 'testsrc2=size=SIZE:rate=24', seconds: 1 });
+    const takeSha = sha256File(video);
+    writeJson(join(paths.renders, film, 'take-1.json'), { film, take: 1, kind: film === 'b-loop' ? 'loop' : 'crossing',
+      projectId: `test-${film}`, width: 192, height: 128, frames: 24, status: 'completed', sha256: takeSha });
+    recordVerdict(paths, takeSha, { film, take: 1, verdict: 'approved', note: '', by: 'test' });
+  };
+  await addTake('a-bridge');
+  await addTake('b-loop');
+  writeJson(paths.plan, plan);
+
+  const first = await buildWorld({ paths, plan, say: quiet });
+  assert.deepEqual(first.issues, []);
+  assert.deepEqual(first.delivery, []);
+  assert.equal(first.world.places[0].hotspots[0].to, 'b');
+  assert.equal(buildIsStale(paths, plan), false);
+
+  plan.places[0].objects = [];
+  writeJson(paths.plan, plan);
+  assert.equal(buildIsStale(paths, plan), true, 'the plan change makes the previous build stale');
+  const rebuilt = await buildWorld({ paths, plan, say: quiet });
+  assert.deepEqual(rebuilt.issues, []);
+  assert.deepEqual(rebuilt.delivery, []);
+  assert.equal(rebuilt.world.places[0].hotspots.length, 0, 'the removed route is absent from the rebuilt world');
+  assert.equal(buildIsStale(paths, plan), false, 'the successful rebuild records the current plan');
+
+  const manifest = JSON.parse(readFileSync(join(paths.build, '.manifest.json'), 'utf8'));
+  assert.ok(manifest['films/a-bridge.mp4'], 'the old output entry remains as a reusable build record');
+  unlinkSync(join(paths.build, manifest['films/a-bridge.mp4'].outputs[0]));
+  assert.equal(buildIsStale(paths, plan), false, 'a deleted output no longer served by the world is ignored');
+
+  unlinkSync(join(paths.build, manifest['films/b-loop.mp4'].outputs[0]));
+  assert.equal(buildIsStale(paths, plan), true, 'a deleted output still served by the world remains stale');
 });

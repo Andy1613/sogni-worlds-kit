@@ -3,6 +3,7 @@ import { join, relative, resolve } from 'node:path';
 import { readJson, sha256, sha256File } from './files.js';
 import { filmsOf } from './plan.js';
 import { isInsideWorld } from './paths.js';
+import { mediaRefs } from './worldjson.js';
 import { approvedTake, listTakes, readNotes, readVerdicts } from './takes.js';
 import { isDraft } from './seedance.js';
 
@@ -65,11 +66,14 @@ export function buildIsStale(paths, plan) {
   const manifest = readJson(join(paths.build, '.manifest.json'), {});
   if (manifest.worldInputsHash !== buildInputsHash(paths, plan)) return true;
   if (manifest.worldSha256 && sha256File(world) !== manifest.worldSha256) return true;
+  const served = new Set(mediaRefs(readJson(world, {})));
   for (const entry of Object.values(manifest)) {
     if (!Array.isArray(entry?.outputs) || !Array.isArray(entry.outputsStat)) continue;
-    const current = entry.outputs.map(file => join(paths.build, file));
-    if (current.some((file, index) => !existsSync(file) || statSync(file).size !== entry.outputsStat[index]?.size ||
-        statSync(file).mtimeMs !== entry.outputsStat[index]?.mtimeMs)) return true;
+    const current = entry.outputs
+      .map((file, index) => ({ file: join(paths.build, file), ref: file, stat: entry.outputsStat[index] }))
+      .filter(output => served.has(output.ref));
+    if (current.some(({ file, stat }) => !existsSync(file) || statSync(file).size !== stat?.size ||
+        statSync(file).mtimeMs !== stat?.mtimeMs)) return true;
   }
   return false;
 }
