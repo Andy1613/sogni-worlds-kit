@@ -38,7 +38,7 @@ test('earlier steps win over later ones', () => {
 });
 
 test('a stale film take is named with its reason and offered as a targeted retake', () => {
-  const action = nextAction({ ...done, staleTakes: [
+  const action = nextAction({ ...done, byState: { ...done.byState, unrendered: ['a-loop'] }, staleTakes: [
     { film: 'a-loop', take: 2, reasons: ['render prompt changed', 'duration changed'] },
   ] });
   assert.match(action.why, /a-loop.*render prompt changed.*duration changed/);

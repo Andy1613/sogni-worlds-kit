@@ -184,10 +184,13 @@ export function nextAction(s) {
   if (lapsed.length) return { why: `the approved draft of ${lapsed.map(d => d.film).join(', ')} can't be made at 1080p any more (${lapsed[0].lapsed})`, command: `node world render ${id} ${lapsed.map(d => `--only ${d.film}`).join(' ')}   — a new draft; once the person approves it, render again to make it at 1080p` };
   const canary = s.canary && !['approved', 'none'].includes(s.canary.state) ? canaryNext(s.canary, id) : null;
   if (canary && s.canary.state !== 'unjudged') return canary;
-  if (s.staleTakes?.length) {
-    const films = [...new Set(s.staleTakes.map(t => t.film))];
-    const reasons = [...new Set(s.staleTakes.flatMap(t => t.reasons))];
-    return { why: `${films.join(', ')} has ${s.staleTakes.length === 1 ? 'a take' : 'takes'} that no longer match the film plan (${reasons.join('; ')})`, command: `node world render ${id} ${films.map(film => `--only ${film}`).join(' ')}   — retake the stale film${films.length === 1 ? '' : 's'}` };
+  // Keep historical takes in status. Only films without a current take need this shortcut.
+  const unrendered = new Set(s.byState.unrendered);
+  const stale = (s.staleTakes ?? []).filter(t => unrendered.has(t.film));
+  if (stale.length) {
+    const films = [...new Set(stale.map(t => t.film))];
+    const reasons = [...new Set(stale.flatMap(t => t.reasons))];
+    return { why: `${films.join(', ')} — ${stale.length === 1 ? 'one outdated take' : 'outdated takes'} (${reasons.join('; ')})`, command: `node world render ${id} ${films.map(film => `--only ${film}`).join(' ')}   — retake the stale film${films.length === 1 ? '' : 's'}` };
   }
   if (s.byState.rendering.length) return { why: `${s.byState.rendering.length} film${s.byState.rendering.length === 1 ? ' is' : 's are'} still rendering`, command: `node world render ${id}   (picks them up; nothing is submitted twice)` };
   if (s.byState.finalize?.length) {
