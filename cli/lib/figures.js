@@ -15,9 +15,11 @@
 //   figures/<place>-<object>.png          the plate cut out on transparency: the icon
 //   figures/<place>-<object>.glb          the mesh
 //   figures/<place>-<object>.json         receipt: inputs, jobs, mesh stats (written before anything is paid for)
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worldPath } from './paths.js';
 import sharp from 'sharp';
+import { sha256 } from './files.js';
 import { RefusedError, watchRefusals } from './sogni.js';
 import { edit, editEstimate, editModel } from './paint.js';
 import { clientSpending } from './spending.js';
@@ -53,6 +55,63 @@ export const figureFiles = (paths, key) => {
   return { dir, context: file('context.png'), plate: file('plate.png'), matte: file('matte.png'),
     cutout: file('png'), glb: file('glb'), receipt: file('json') };
 };
+
+/** Inputs that determine a Kit-generated figure's plate and mesh. */
+export function figureInputs(paths, plan, place, object, key) {
+  const files = figureFiles(paths, key);
+  const photo = place.photo && existsSync(join(paths.dir, place.photo)) ? join(paths.dir, place.photo) : null;
+  const source = photo ?? (place.still ? join(paths.dir, place.still) : null);
+  const closeLook = !object.goes && object.reveal?.still && existsSync(join(paths.dir, object.reveal.still))
+    ? join(paths.dir, object.reveal.still) : null;
+  if (!source || !existsSync(source) || !existsSync(files.cutout)) return null;
+  const noun = object.figureNoun ?? headNoun(object.target || object.label);
+  return {
+    noun,
+    source: source,
+    sourceSha256: sha256(readFileSync(source)),
+    maskSha256: sha256(readFileSync(files.cutout)),
+    ...(closeLook ? { closeLook, closeLookSha256: sha256(readFileSync(closeLook)) } : {}),
+    prompt: platePrompt(object.figureLook ?? object.target ?? object.figureName ?? noun, { closeLook: Boolean(closeLook) }),
+    quality: FIGURE_QUALITY,
+    models: figureModels(plan),
+  };
+}
+
+/** Compare a receipt with current inputs and the artifacts that build serves. */
+export function figureFreshness(files, receipt, inputs) {
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return { state: 'missing', reasons: ['figure receipt is missing'] };
+  const outputs = [];
+  if (!existsSync(files.glb)) outputs.push('GLB file is missing');
+  else if (receipt.glbSha256 && sha256(readFileSync(files.glb)) !== receipt.glbSha256) outputs.push('GLB file changed');
+  if (!existsSync(files.cutout)) outputs.push('figure cut-out is missing');
+  else if (receipt.cutoutSha256 && sha256(readFileSync(files.cutout)) !== receipt.cutoutSha256) outputs.push('figure cut-out changed');
+
+  // Imported models are external inputs. Their receipt and output bytes can be
+  // checked, but changes to a Kit plan must never trigger paid regeneration.
+  if (receipt.importedFrom) {
+    if (receipt.status !== 'completed') return { state: 'unavailable', reasons: [`imported figure ${receipt.status ?? 'receipt is incomplete'}`, ...outputs], imported: true };
+    if (!receipt.glbSha256 || !receipt.cutoutSha256) outputs.push('imported GLB or cut-out hash is missing');
+    return outputs.length
+      ? { state: 'unavailable', reasons: outputs, imported: true }
+      : { state: 'current', reasons: [], imported: true };
+  }
+
+  if (!inputs) return { state: 'unavailable', reasons: ['figure source or selection mask is missing', ...outputs] };
+  const changed = ['noun', 'sourceSha256', 'maskSha256', 'closeLookSha256', 'prompt', 'quality', 'models']
+    .filter(field => JSON.stringify(receipt[field]) !== JSON.stringify(inputs[field]));
+  if (changed.length) return { state: 'stale', reasons: changed.map(field => `${field} changed`) };
+
+  if (receipt.status === 'cut') {
+    if (!existsSync(files.plate) || !receipt.plateSha256 || sha256(readFileSync(files.plate)) !== receipt.plateSha256) {
+      return { state: 'unavailable', reasons: ['figure plate is missing or changed'] };
+    }
+    return { state: 'cut', reasons: [] };
+  }
+  if (receipt.status !== 'completed') return { state: 'unavailable', reasons: [`figure ${receipt.status ?? 'receipt is incomplete'}`] };
+  if (outputs.length) return { state: 'unavailable', reasons: outputs };
+  if (!receipt.glbSha256 || !receipt.cutoutSha256) return { state: 'unavailable', reasons: ['figure output hashes are missing'] };
+  return { state: 'current', reasons: [] };
+}
 
 /**
  * What the edit model is told: the same object, alone, whole and detailed on

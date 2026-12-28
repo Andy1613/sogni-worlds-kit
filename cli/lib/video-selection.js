@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { maskOutline } from './outline.js';
 import { sha256, sha256File } from './files.js';
 import { FFMPEG, probeTrackingVideo } from './media.js';
-import { samPrompt } from '../commands/select.js';
+import { samPrompt } from './selection-state.js';
 
 export const SAM_VIDEO_MODEL = 'sam3_video_segment_fp16';
 
@@ -213,24 +213,45 @@ export function trackingArtifactsAvailable(paths, receipt) {
   return existsSync(mask) && existsSync(outlines) && sha256File(mask) === receipt.maskSha256 && sha256File(outlines) === receipt.outlinesSha256;
 }
 
-/** A build uses tracking only while its exact approved loop and clicks match. */
-export function usableTracking(paths, key, sourceSha256, select) {
+/** Inspect a saved track without making optional tracking a build blocker. */
+export function inspectTracking(paths, key, sourceSha256, select) {
   const file = worldPath(paths, paths.selections, key + '.video.json');
-  if (!existsSync(file)) return null;
-  const receipt = JSON.parse(readFileSync(file, 'utf8'));
-  if (receipt.status !== 'completed' || receipt.sourceSha256 !== sourceSha256) return null;
-  const source = trackingSource(receipt.source ?? {});
-  const prompt = videoSelectionPrompt(select, receipt.prompt?.frameIndex, receipt.prompt?.objectIndex);
-  if (receipt.inputsHash !== videoSelectionHash(sourceSha256, prompt, select.cleanup)) return null;
-  if (typeof receipt.outlines !== 'string' || !/^[a-z0-9_-]+-[a-f0-9-]+\.outlines\.json$/.test(receipt.outlines)) throw new Error('Invalid video outline receipt');
-  // A missing outlines file leaves the object on its fixed outline until world track restores it.
-  if (!existsSync(worldPath(paths, paths.selections, 'video', receipt.outlines))) return null;
-  const path = trackingSourceFile(paths, worldPath(paths, paths.selections, 'video', receipt.outlines));
-  if (sha256File(path) !== receipt.outlinesSha256) throw new Error('Video outlines changed after tracking; run world track again');
-  const track = JSON.parse(readFileSync(path, 'utf8'));
+  if (!existsSync(file)) return null; // Tracking is optional until requested.
+  let receipt;
+  try { receipt = JSON.parse(readFileSync(file, 'utf8')); }
+  catch { return { state: 'unavailable', reasons: ['tracking receipt is unreadable'] }; }
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
+    return { state: 'unavailable', reasons: ['tracking receipt is invalid'] };
+  }
+  if (receipt.status !== 'completed') return { state: 'unavailable', reasons: [`tracking ${receipt.status ?? 'receipt is incomplete'}`] };
+  if (receipt.sourceSha256 !== sourceSha256) return { state: 'stale', reasons: ['approved loop changed'] };
+  let source, prompt;
+  try {
+    source = trackingSource(receipt.source ?? {});
+    prompt = videoSelectionPrompt(select, receipt.prompt?.frameIndex, receipt.prompt?.objectIndex);
+  } catch { return { state: 'stale', reasons: ['tracking inputs are no longer valid'] }; }
+  if (receipt.inputsHash !== videoSelectionHash(sourceSha256, prompt, select.cleanup)) {
+    return { state: 'stale', reasons: ['selection or tracking settings changed'] };
+  }
+  if (typeof receipt.outlines !== 'string' || !/^[a-z0-9_-]+-[a-f0-9-]+\.outlines\.json$/.test(receipt.outlines)) {
+    return { state: 'unavailable', reasons: ['outline artifact name is invalid'] };
+  }
+  const path = worldPath(paths, paths.selections, 'video', receipt.outlines);
+  if (!existsSync(path)) return { state: 'unavailable', reasons: ['tracked outline file is missing'] };
+  let track;
+  try {
+    trackingSourceFile(paths, path);
+    if (sha256File(path) !== receipt.outlinesSha256) return { state: 'unavailable', reasons: ['tracked outline file changed'] };
+    track = JSON.parse(readFileSync(path, 'utf8'));
+  } catch { return { state: 'unavailable', reasons: ['tracked outline file is unreadable'] }; }
   if (!Array.isArray(track.frames) || track.frames.length !== source.frames || track.width !== source.width ||
       track.height !== source.height || !Number.isFinite(track.fps) || Math.abs(track.fps - source.fps) > 0.001 || track.frames.some(x => typeof x !== 'string')) {
-    throw new Error('Video outlines do not match their tracking receipt');
+    return { state: 'unavailable', reasons: ['tracked outlines do not match their receipt'] };
   }
-  return track;
+  return { state: 'current', track, receipt };
+}
+
+/** A build uses tracking only while its exact approved loop and clicks match. */
+export function usableTracking(paths, key, sourceSha256, select) {
+  return inspectTracking(paths, key, sourceSha256, select)?.track ?? null;
 }

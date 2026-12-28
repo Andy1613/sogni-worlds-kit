@@ -783,6 +783,16 @@ not a new route through the stone hand. If no route through that object works,
 change the object's label and hint to something it can do, and say so to the
 person.
 
+**A take can become stale when its film plan changes.** Each rendered take keeps
+the prompt and input fingerprints in its receipt. `node world status` compares
+those recorded inputs with the current film plan and says why a take no longer
+matches (for example, the prompt, a still or a keyframe changed). A stale take's
+verdict remains attached to that video, but it no longer counts as an approved
+take for the current plan. When the retake becomes the next workflow step,
+`node world next` names the film; render it with
+`node world render <world> --only <film>`. The old receipt stays available to
+compare the previous direction and result with the new take.
+
 ## What the linter checks
 
 `node world lint` refuses a plan (an error; `render` won't start) only for what

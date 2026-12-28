@@ -120,6 +120,20 @@ on its neighbours, an optional box) to Segment Anything 3 on a 1536-pixel copy o
 the still. It traces the returned mask into an SVG outline and draws a preview so
 the agent can check it grabbed the right thing.
 
+Each completed outline records a fingerprint of its selection settings and still.
+`status` marks it stale when those inputs change, and `next` offers a targeted
+`select --only <place>-<object>` to refresh it. The build leaves a stale outline
+out, lists it, and can still produce an incomplete world; the saved receipt and
+files remain available. Receipts from before fingerprints were recorded are
+compared by their stored prompt and still hash.
+
+Video outline tracking is optional and is only reported after a tracking receipt
+exists. `status` compares it with the approved loop and current selection, and
+reports stale or unavailable tracking; `next` offers `track --only
+<place>-<object>` to refresh or recover it. The build uses tracking only when
+its receipt and outline file still match. If an optional tracking artifact is
+missing, changed or unreadable, the hotspot keeps its fixed still outline.
+
 ### 6. Films
 
 `render` assembles each film's prompt: MiniMax's alignment line, `[Shot 1]` with
@@ -177,8 +191,24 @@ approval.
 - a **designed** voice.
 
 It then checks the ending wasn't clipped, times every line for subtitles, and
-normalises the loudness. `music` generates a score with MiniMax Music 3, or measures and
-normalises a file you own.
+normalises the loudness. Completed single-voice narration and generated-music receipts
+record their input fingerprint. `status` names changed inputs; `narrate --only` or
+`music --retake` refreshes them. The build leaves stale audio out and falls back to
+readable narration text where it can. Older receipts are compared from the input details
+they already stored, and their output files are checked against saved SHA-256 values.
+Multi-speaker conversations fingerprint each speaker turn and the joined timeline.
+When one turn changes, `narrate --only <place>` reuses unchanged turns, renders the
+changed ones, and rebuilds the joined audio and caption timing. The build leaves a stale
+dialogue out and shows the current lines with their speakers. `music` generates a score
+with MiniMax Music 3, or measures and normalises a file you own.
+
+Kit-generated 3D figures record hashes for their source picture, selection mask
+and optional close look, along with the mesh noun, plate prompt, quality and
+models. `status` marks changed inputs stale; `figures --only <place>-<object>`
+rebuilds that figure, reusing an unchanged plate where possible. `build` leaves
+stale or damaged generated figures out and lists them. Imported GLBs are treated
+as external assets: their GLB and cut-out hashes are checked, but changes to
+Kit inputs never trigger their paid regeneration.
 
 ### 10. Build and share
 
@@ -198,6 +228,13 @@ normalises a file you own.
   track becomes MP3)
 - checks every file the world serves against those formats, and stops if one is off
 - writes `build/world.json` ([format](world-json.md))
+
+The build manifest records a fingerprint of the plan, approvals and current
+project assets. `status` compares their contents, so a changed still, audio,
+selection or figure can make the build out of date even if file timestamps did
+not change. Encoded files managed by the manifest also carry output hashes;
+changed outputs are regenerated instead of silently reused. A legacy build with
+no input fingerprint is reported out of date once and establishes one on rebuild.
 
 Objects whose film isn't approved yet are left out, and `build` lists them.
 `play` opens the world locally. `export` checks the formats again, then makes a

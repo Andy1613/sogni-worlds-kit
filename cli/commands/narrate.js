@@ -12,6 +12,8 @@ import { connect, describeBilling } from '../lib/sogni.js';
 import { levelAudio } from '../lib/finish.js';
 import { loudness } from '../lib/screen.js';
 import { SPEECH_MODELS, STUDIO_VOICES, SPEECH_LIMITS, renderAudio, samples, pauses, ending, lineTimes, writeBytes } from '../lib/audio.js';
+import { narrationInputs, conversationInputs, staleAudio, lineText, voiceRuns, DIALOGUE_TURN_GAP as TURN_GAP } from '../lib/audio-freshness.js';
+export { lineText, voiceRuns, TURN_GAP };
 
 export const NARRATION_LUFS = -16;
 
@@ -114,7 +116,16 @@ export async function run(argv) {
       }
     }
     const journal = existsSync(journalPath) ? readJson(journalPath) : null;
-    if (journal?.status === 'completed' && journal.mp3) continue;
+    const inputs = conversationInputs(plan, paths, place) ?? narrationInputs(plan, paths, place);
+    const stale = inputs && staleAudio(journal, inputs, journal?.mp3 ? join(dir, journal.mp3) : null);
+    if (stale && !values.retake?.includes(place.id)) {
+      log.info(`${place.id}: narration inputs changed (${stale.join('; ')}); keeping the previous take and rendering again`);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      for (const ext of ['json', 'raw.wav', 'mp3']) {
+        const file = join(dir, `${place.id}.${ext}`);
+        if (existsSync(file)) renameSync(file, join(dir, `${place.id}.${stamp}.${ext === 'json' ? 'json.old' : ext}`));
+      }
+    } else if (journal?.status === 'completed' && journal.mp3) continue;
     todo.push(place);
   }
   if (!todo.length) {
@@ -205,9 +216,10 @@ export async function narratePlace({ session, plan, paths, place, dir }) {
   const referenceSha256 = await attachRecording(request, reference);
   const quote = await speechQuote(session, request).catch(() => null);
   log.step(`${place.id}: ${mode} voice, ${request.positivePrompt.length} characters${quote ? ` · about ${quote}` : ''}`);
+  const current = narrationInputs(plan, paths, place);
   const record = { place: place.id, voice: place.narration.voice ?? null, mode, text: request.positivePrompt, lines,
     language: request.language, ...(referenceSha256 ? { reference: shown(reference), referenceSha256 } : {}),
-    account: session.username };
+    ...(current ? { inputsHash: current.inputsHash } : {}), account: session.username };
   const { journal, bytes } = await renderAudio({ session, journalPath, request, record, contentType: 'audio/wav', say: text => log.dim(text) });
 
   const raw = worldPath(paths, dir, `${place.id}.raw.wav`);
@@ -236,29 +248,8 @@ export async function narratePlace({ session, plan, paths, place, dir }) {
 }
 
 /** A line's words: "text" in the place's voice, or { voice, text } in another. */
-export const lineText = line => String(line !== null && typeof line === 'object' ? line.text ?? '' : line);
-
-/**
- * A place's lines as runs of one voice each, in order: "text" lines in the
- * place's voice, { voice, text } lines in their own. One run is a monologue;
- * more are a conversation (a call, an exchange), spoken one take per run.
- */
-export function voiceRuns(place) {
-  const runs = [];
-  for (const line of place.narration?.lines ?? []) {
-    const voice = (line !== null && typeof line === 'object' && line.voice) || place.narration.voice;
-    const last = runs.at(-1);
-    if (last && last.voice === voice) last.lines.push(lineText(line));
-    else runs.push({ voice, lines: [lineText(line)] });
-  }
-  return runs;
-}
-
 /** One run of a conversation as a place of its own, for voiceRequest. */
 const runPlace = (place, run, part) => ({ ...place, ...(part ? { id: `${place.id}.part-${part}` } : {}), narration: { ...place.narration, voice: run.voice, lines: run.lines } });
-
-/** The pause between two speakers in a conversation, in seconds. */
-export const TURN_GAP = 0.35;
 
 /**
  * The parts of a conversation on one timeline: each part's timed lines moved
@@ -286,13 +277,23 @@ async function narrateConversation({ session, plan, paths, place, dir, runs }) {
     const part = runPlace(place, run, index + 1);
     const journalPath = worldPath(paths, dir, `${part.id}.json`);
     const raw = worldPath(paths, dir, `${part.id}.raw.wav`);
-    const done = existsSync(journalPath) ? readJson(journalPath) : null;
+    let done = existsSync(journalPath) ? readJson(journalPath) : null;
+    const inputs = conversationInputs(plan, paths, place)?.parts[index];
+    const stale = staleAudio(done, inputs);
+    if (stale) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      for (const file of [journalPath, raw]) if (existsSync(file)) {
+        const archived = worldPath(paths, dir, `${file === journalPath ? `${part.id}.json` : `${part.id}.raw.wav`}.${stamp}${file === journalPath ? '.old' : ''}`);
+        renameSync(file, archived);
+      }
+      done = null;
+    }
     if (!(done?.status === 'completed' && existsSync(raw) && sha256File(raw) === done.rawSha256)) {
       const { mode, lines, reference, request } = voiceRequest(plan, paths, part);
       const referenceSha256 = await attachRecording(request, reference, { anyLength: true });
       log.step(`${place.id}, part ${index + 1} of ${runs.length}: ${run.voice}, ${mode} voice, ${request.positivePrompt.length} characters`);
       const { bytes } = await renderAudio({ session, journalPath, request, contentType: 'audio/wav', say: text => log.dim(text),
-        record: { place: place.id, part: index + 1, voice: run.voice, mode, text: request.positivePrompt, lines, language: request.language,
+        record: { place: place.id, part: index + 1, voice: run.voice, mode, text: request.positivePrompt, lines, language: request.language, inputsHash: inputs.inputsHash,
           ...(referenceSha256 ? { reference: shown(reference), referenceSha256 } : {}), account: session.username } });
       writeBytes(raw, bytes);
     }
@@ -309,8 +310,9 @@ async function narrateConversation({ session, plan, paths, place, dir, runs }) {
   const mp3 = worldPath(paths, dir, `${place.id}.mp3`);
   await levelAudio(joined, mp3, { lufs: NARRATION_LUFS, truePeak: -1.5, bitrate: '96k', mono: true, sampleRate: 24000 });
   const heard = await loudness(mp3);
+  const current = conversationInputs(plan, paths, place);
   writeJson(worldPath(paths, dir, `${place.id}.json`), {
-    place: place.id, mode: 'conversation', voices: runs.map(run => run.voice), status: 'completed', completedAt: new Date().toISOString(),
+    place: place.id, mode: 'conversation', voices: runs.map(run => run.voice), inputsHash: current.inputsHash, status: 'completed', completedAt: new Date().toISOString(),
     parts: parts.map((part, i) => ({ voice: part.voice, journal: `${place.id}.part-${i + 1}.json`, seconds: +part.seconds.toFixed(3), split: part.split, ending: part.end })),
     mp3: `${place.id}.mp3`, sha256: sha256File(mp3), seconds: timeline.seconds,
     split: parts.every(part => part.split === 'pauses') ? 'pauses' : 'length', lines: timeline.lines, ending: parts.at(-1).end, loudness: heard,

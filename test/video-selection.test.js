@@ -8,7 +8,7 @@ import { readJson, sha256 } from '../cli/lib/files.js';
 import { retraceFromMask, trackObject } from '../cli/commands/track.js';
 import { waitForProject } from '../cli/lib/sogni.js';
 import { ApiError } from '@sogni-ai/sogni-client';
-import { maskVideoOutlines, outlineBox, TRACE_VERSION, trackingSourceFile, usableTracking, validateTrackingReceipt,
+import { inspectTracking, maskVideoOutlines, outlineBox, TRACE_VERSION, trackingSourceFile, usableTracking, validateTrackingReceipt,
   videoSelectionAction, videoSelectionHash, videoSelectionPrompt } from '../cli/lib/video-selection.js';
 import './helpers.js'; // a home folder of its own
 
@@ -426,8 +426,14 @@ test('one paid job saves moving outlines, subsequent calls skip and builds bind 
   const track = usableTracking(f.paths, f.task.key, f.task.sourceSha256, f.task.select);
   assert.equal(track.frames.length, 2);
   assert.notEqual(track.frames[0], track.frames[1]);
+  assert.equal(inspectTracking(f.paths, f.task.key, f.task.sourceSha256, f.task.select).state, 'current');
+  assert.equal(inspectTracking(f.paths, f.task.key, 'different loop', f.task.select).state, 'stale');
   assert.equal(usableTracking(f.paths, f.task.key, 'different loop', f.task.select), null);
   assert.equal(usableTracking(f.paths, f.task.key, f.task.sourceSha256, { positive: [[0.9, 0.9]] }), null);
+  writeFileSync(join(f.paths.selections, 'video', result.outlines), '{}');
+  assert.equal(inspectTracking(f.paths, f.task.key, f.task.sourceSha256, f.task.select).state, 'unavailable');
+  assert.equal(usableTracking(f.paths, f.task.key, f.task.sourceSha256, f.task.select), null,
+    'a changed optional outline falls back to the fixed still outline');
 });
 
 test('a dropped submission stays reserved, even with --redo, and never charges twice', async t => {

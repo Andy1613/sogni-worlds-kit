@@ -13,6 +13,7 @@ import { validateWorld, mediaEntries } from '../cli/lib/worldjson.js';
 import { measureFilm, fastStart } from '../cli/lib/delivery.js';
 import { tempDir, pathsAt, syntheticVideo, trustLinks } from './helpers.js';
 import { videoSelectionHash, videoSelectionPrompt } from '../cli/lib/video-selection.js';
+import { currentSelectionInputs } from '../cli/lib/selection-state.js';
 
 const quiet = { step() {}, ok() {}, warn() {}, info() {}, fail() {}, title() {}, next() {}, dim() {} };
 
@@ -86,7 +87,7 @@ async function take(paths, film, number, { kind, seconds, source, verdict, tone 
   await syntheticVideo(video, { source, seconds, tone });
   const sha = sha256File(video);
   writeJson(join(paths.renders, film, `take-${number}.json`), {
-    film, take: number, kind, projectId: `${film}-${number}`, width: 96, height: 64, frames: Math.round(seconds * 24), status: 'completed', sha256: sha,
+    film, take: number, kind, projectId: `${film}-${number}`, width: 96, height: 64, status: 'completed', sha256: sha,
   });
   if (verdict) recordVerdict(paths, sha, { film, take: number, verdict, note: '', by: 'you' });
   return sha;
@@ -102,13 +103,13 @@ test('build assembles a playable world from approved takes only', async () => {
     id: 'mini', title: 'Mini', order: 'linear', voices: {}, music: null,
     places: [
       { id: 'a', title: 'Place A', still: 'stills/a.png', caption: 'Hello', narration: { lines: ['Hello.', 'This is A.'] },
-        loop: { frames: 124, action: 'x', sound: 'y' },
+        loop: { frames: 48, action: 'x', sound: 'y' },
         objects: [
-          { id: 'door', label: 'Open the door', at: [0.4, 0.5], select: { positive: [[0.4, 0.5]] }, goes: 'b', film: { frames: 124 } },
-          { id: 'bird', label: 'Watch the bird', at: [0.8, 0.2], film: { frames: 124 } },
+          { id: 'door', label: 'Open the door', at: [0.4, 0.5], select: { positive: [[0.4, 0.5]] }, goes: 'b', film: { frames: 120 } },
+          { id: 'bird', label: 'Watch the bird', at: [0.8, 0.2], film: { frames: 48 } },
         ] },
       { id: 'b', title: 'Place B', still: 'stills/b.jpg', music: { file: 'music/b.wav', credit: 'Mine' },
-        objects: [{ id: 'path', label: 'Walk back', select: { positive: [[0.3, 0.6]] }, goes: 'a', film: { frames: 124 } }] },
+        objects: [{ id: 'path', label: 'Walk back', select: { positive: [[0.3, 0.6]] }, goes: 'a', film: { frames: 72 } }] },
     ],
   };
   const pan = 'testsrc2=size=640x240:rate=24,crop=192:128:x=t*40:y=40';
@@ -117,8 +118,9 @@ test('build assembles a playable world from approved takes only', async () => {
   await take(paths, 'a-door', 2, { kind: 'crossing', seconds: 5, source: pan, verdict: 'approved' });
   await take(paths, 'a-bird', 1, { kind: 'moment', seconds: 2, source: 'testsrc2=size=SIZE:rate=24', tone: 660 });
   await take(paths, 'b-path', 1, { kind: 'crossing', seconds: 3, source: pan, verdict: 'approved' });
-  writeJson(join(paths.selections, 'a-door.json'), { outline: { width: 1536, height: 1024, path: 'M10 10L100 10L100 100Z' } });
   const select = plan.places[0].objects[0].select;
+  writeJson(join(paths.selections, 'a-door.json'), { status: 'completed', ...currentSelectionInputs(select, sha256File(join(paths.stills, 'a.png'))),
+    outline: { width: 1536, height: 1024, path: 'M10 10L100 10L100 100Z' } });
   const prompt = videoSelectionPrompt(select);
   const track = { width: 96, height: 64, fps: 24, frames: Array.from({ length: 48 }, (_, i) => 'M' + i + ' 0L90 0L90 60Z') };
   const outlines = 'a-door-11111111-1111-4111-8111-111111111111.outlines.json';
@@ -193,6 +195,8 @@ test('build assembles a playable world from approved takes only', async () => {
   assert.deepEqual(steps, []);
   const rebuilt = JSON.parse(readFileSync(join(paths.build, 'world.json'), 'utf8'));
   assert.equal(rebuilt.places[0].hotspots[0].outlineTrack, undefined, 'changed clicks cannot silently reuse stale tracking');
+  assert.equal(rebuilt.places[0].hotspots[0].outline, null, 'changed clicks cannot silently reuse a stale still outline');
+  assert.deepEqual((await buildWorld({ paths, plan, say: quiet })).staleOutlines, [{ key: 'a-door', reasons: ['selection prompt changed'] }]);
   assert.deepEqual(readSpending(paths.dir).selections['build:tracking'].projectIds, []);
 });
 
@@ -206,11 +210,11 @@ test('build: a close look ships its still, its line and its film back; a loop si
   await sharp({ create: { width: 192, height: 128, channels: 3, background: '#774433' } }).jpeg().toFile(join(paths.reveals, 'a-glove.jpg'));
   const plan = {
     id: 'look', title: 'Look', order: 'free', voices: { narrator: { design: 'a low voice' } }, music: null,
-    places: [{ id: 'a', title: 'Place A', still: 'stills/a.jpg', loop: { frames: 124, action: 'x', sound: 'y' }, objects: [
-      { id: 'glove', label: 'Turn the glove over', at: [0.5, 0.8], film: { frames: 124 },
-        reveal: { still: 'reveals/a-glove.jpg', line: 'Blood on the palm.', done: 'Set it down', back: { frames: 124 } } },
-      { id: 'coat', label: 'Lift the coat', at: [0.8, 0.3], film: { frames: 124 }, reveal: { still: 'reveals/a-glove.jpg', back: { frames: 124 } } },
-      { id: 'note', label: 'Unfold the note', at: [0.3, 0.3], film: { frames: 124 }, reveal: { still: 'reveals/a-glove.jpg', line: 'It reads Midnight.' } },
+    places: [{ id: 'a', title: 'Place A', still: 'stills/a.jpg', loop: { frames: 48, action: 'x', sound: 'y' }, objects: [
+      { id: 'glove', label: 'Turn the glove over', at: [0.5, 0.8], film: { frames: 48 },
+        reveal: { still: 'reveals/a-glove.jpg', line: 'Blood on the palm.', done: 'Set it down', back: { frames: 48 } } },
+      { id: 'coat', label: 'Lift the coat', at: [0.8, 0.3], film: { frames: 48 }, reveal: { still: 'reveals/a-glove.jpg', back: { frames: 48 } } },
+      { id: 'note', label: 'Unfold the note', at: [0.3, 0.3], film: { frames: 72 }, reveal: { still: 'reveals/a-glove.jpg', line: 'It reads Midnight.' } },
     ] }],
   };
   const still = 'testsrc2=size=SIZE:rate=24';
@@ -280,7 +284,7 @@ test('a film into a close look stops counting once its close look is painted aga
   await sharp({ create: { width: 192, height: 128, channels: 3, background: '#335577' } }).jpeg().toFile(join(paths.stills, 'a.jpg'));
   const close = join(paths.reveals, 'a-glove.jpg');
   await sharp({ create: { width: 192, height: 128, channels: 3, background: '#774433' } }).jpeg().toFile(close);
-  const plan = { places: [{ id: 'a', still: 'stills/a.jpg', objects: [{ id: 'glove', film: { frames: 124 }, reveal: { still: 'reveals/a-glove.jpg' } }] }] };
+  const plan = { places: [{ id: 'a', still: 'stills/a.jpg', objects: [{ id: 'glove', film: { frames: 24 }, reveal: { still: 'reveals/a-glove.jpg' } }] }] };
   const [film] = filmsOf(plan);
   const sha = await take(paths, film.id, 1, { kind: 'reveal', seconds: 1, source: 'testsrc2=size=SIZE:rate=24', verdict: 'approved' });
   // What render records: the stills it was made between.

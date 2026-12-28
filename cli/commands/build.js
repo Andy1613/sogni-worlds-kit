@@ -5,9 +5,12 @@ import sharp from 'sharp';
 import { parse } from '../index.js';
 import { log } from '../lib/log.js';
 import { nextStep } from './status.js';
-import { readPlan, filmsOf, nextPlaceId } from '../lib/plan.js';
+import { readPlan, filmsOf, nextPlaceId, revealSpeech } from '../lib/plan.js';
 import { resolveWorldId, shown, filmId, loopId, backId, fileName, worldFile, worldPath } from '../lib/paths.js';
 import { copyInto, readJson, writeJson, sha256File } from '../lib/files.js';
+import { buildInputsHash, buildOutputsHash } from '../lib/build-freshness.js';
+import { narrationInputs, conversationInputs, musicInputs, staleAudio } from '../lib/audio-freshness.js';
+import { selectionForBuild } from '../lib/selection-state.js';
 import { listTakes, approvedTake, filmState, readVerdicts, readNotes } from '../lib/takes.js';
 import { canvasByName, delivered } from '../lib/h3.js';
 import { isDraft, isPartnerFilm } from '../lib/seedance.js';
@@ -15,7 +18,7 @@ import { finishFilm, rewindFilm, relevelFilm, cleanPartials, FILM_LUFS } from '.
 import { validateWorld, mediaRefs, FORMAT } from '../lib/worldjson.js';
 import { deliveryIssues, writeServedStill, writeIcon, writeSocialCard, WEB_AUDIO, SOCIAL } from '../lib/delivery.js';
 import { ffmpeg } from '../lib/media.js';
-import { figureFiles } from '../lib/figures.js';
+import { figureFiles, figureFreshness, figureInputs } from '../lib/figures.js';
 import { wantsFigure } from './figures.js';
 import { lineText } from './narrate.js';
 import { recordSelection } from '../lib/spending.js';
@@ -30,6 +33,7 @@ export const usage = `node world build [world] [--force] [--drafts]
   narration and music, checks every file against the web formats
   (docs/hosting.md › What a world serves) and writes build/world.json. Films
   without an approved take are left out and listed. --force re-encodes everything.
+  Stale object outlines are also left out and listed; the build can remain incomplete.
 
   --drafts  also use the newest take nobody has rejected for a film with no
             approved take yet, so the whole world can be played before every
@@ -102,12 +106,20 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   cleanPartials(join(out, 'films'));
   const manifestPath = join(out, '.manifest.json');
   const manifest = force ? {} : readJson(manifestPath, {});
-  const fresh = (key, source, files) => !force && manifest[key]?.source === source && manifest[key]?.recipe === RECIPE && files.every(existsSync);
+  const fresh = (key, source, files) => !force && manifest[key]?.source === source && manifest[key]?.recipe === RECIPE && files.every(existsSync) &&
+    (!manifest[key]?.outputsHash || manifest[key].outputsHash === buildOutputsHash(files));
+  const rememberOutputs = (key, files) => {
+    if (!manifest[key]) return;
+    manifest[key].outputs = files.map(file => relative(out, file).split('\\').join('/'));
+    manifest[key].outputsHash = buildOutputsHash(files);
+    manifest[key].outputsStat = files.map(file => { const stat = statSync(file); return { size: stat.size, mtimeMs: stat.mtimeMs }; });
+  };
   const verdicts = readVerdicts(paths);
   const notes = readNotes(paths);
 
   const films = new Map();
   const missing = [];
+  const staleOutlines = [];
   // The world's shape: what its stills are, and what the player's frame is.
   const shape = plan.canvas ? delivered(canvasByName(String(plan.canvas))) : null;
   const unapproved = [];
@@ -140,6 +152,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
       manifest[`films/${film.id}.mp4`].lufs = FILM_LUFS;
       writeJson(manifestPath, manifest);
     }
+    rememberOutputs(`films/${film.id}.mp4`, [main, half]);
     // Shipped at its own size, never enlarged: a film at another shape than the world (Seedance's
     // own 1080p) is fitted to the world's frame by the player, so it lines up with the stills.
     const fill = Boolean(shape) && info.width * shape.height !== info.height * shape.width;
@@ -158,6 +171,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
         manifest[`films/${film.id}-rewind.mp4`].lufs = FILM_LUFS;
         writeJson(manifestPath, manifest);
       }
+      rememberOutputs(`films/${film.id}-rewind.mp4`, [back, back720]);
       entry.rewind = { src: rel(out, back), src720: rel(out, back720), seconds: info.seconds, ...(fill ? { fill } : {}) };
     }
     films.set(film.id, entry);
@@ -176,6 +190,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
       await writeServedStill(source, target);
       manifest[`stills/${place.id}.webp`] = { source: sha, recipe: RECIPE };
     }
+    rememberOutputs(`stills/${place.id}.webp`, [target]);
     stills[place.id] = rel(out, target);
     stillSize ??= await sharp(target).metadata();
   }
@@ -187,7 +202,10 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     if (!lines.length) continue;
     const receiptPath = worldPath(paths, paths.audio, 'narration', `${place.id}.json`);
     const receipt = existsSync(receiptPath) ? readJson(receiptPath) : null;
-    const recording = recordedAudio(paths, receiptPath, receipt);
+    const inputs = conversationInputs(plan, paths, place) ?? narrationInputs(plan, paths, place);
+    const artifact = receipt?.mp3 ? worldPath(paths, paths.audio, 'narration', receipt.mp3) : null;
+    const stale = staleAudio(receipt, inputs, artifact);
+    const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
       const target = join(out, 'audio', `narration-${place.id}.mp3`);
       copyAsset(recording, target);
@@ -201,13 +219,14 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
           return clean({ text: lineText(line), speaker: (voice ? plan.voices?.[voice]?.label : undefined) ?? speaker });
         }),
       };
-      missing.push({ film: `narration of ${place.id}`, kind: 'narration', state: 'unrendered' });
+      missing.push({ film: `narration of ${place.id}`, kind: 'narration', state: stale ? 'stale' : 'unrendered', ...(stale ? { reasons: stale } : {}) });
     }
   }
   // Reveals: the close look an object's film lands on, the line said over it, and the film back to
   // the place. An object whose film back is not ready yet stays out of the world: without it the
   // visitor would be left in the close look, or cut out of it.
   const reveals = {};
+  const revealNarration = new Map(revealSpeech(plan).map(item => [item.id, item]));
   for (const place of plan.places) for (const object of place.objects) {
     const reveal = !object.goes ? object.reveal : null;
     const key = filmId(place.id, object.id);
@@ -229,6 +248,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
         manifest[`films/${backId(place.id, object.id)}.mp4`] = { source, recipe: RECIPE, lufs: FILM_LUFS };
         writeJson(manifestPath, manifest);
       }
+      rememberOutputs(`films/${backId(place.id, object.id)}.mp4`, [main, half]);
       back = { src: rel(out, main), src720: rel(out, half), info: entry.info, ...(entry.fill ? { fill: true } : {}) };
     }
     const source = worldFile(paths, reveal.still, `places.${place.id}.objects.${object.id}.reveal.still`);
@@ -241,17 +261,20 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
       await writeServedStill(source, target);
       manifest[`stills/reveals/${key}.webp`] = { source: sha, recipe: RECIPE };
     }
+    rememberOutputs(`stills/reveals/${key}.webp`, [target]);
     let spoken;
     const receiptPath = worldPath(paths, paths.audio, 'narration', 'reveals', `${key}.json`);
     const receipt = reveal.line && existsSync(receiptPath) ? readJson(receiptPath) : null;
-    const recording = recordedAudio(paths, receiptPath, receipt);
+    const artifact = receipt?.mp3 ? worldPath(paths, paths.audio, 'narration', 'reveals', receipt.mp3) : null;
+    const stale = staleAudio(receipt, narrationInputs(plan, paths, revealNarration.get(key)), artifact);
+    const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
       const audio = join(out, 'audio', `narration-reveal-${key}.mp3`);
       copyAsset(recording, audio);
       spoken = { src: rel(out, audio), lines: receipt.lines.map(line => clean({ text: line.text, speaker: line.speaker, start: line.start, end: line.end })) };
     } else if (reveal.line) {
       spoken = { lines: [{ text: String(reveal.line) }] };
-      missing.push({ film: `the reveal line of ${key}`, kind: 'narration', state: 'unrendered' });
+      missing.push({ film: `the reveal line of ${key}`, kind: 'narration', state: stale ? 'stale' : 'unrendered', ...(stale ? { reasons: stale } : {}) });
     }
     reveals[key] = clean({ still: rel(out, target), narration: spoken, done: reveal.done || undefined, back: { src: back.src, src720: back.src720, seconds: back.info.seconds, ...(back.fill ? { fill: true } : {}) } });
   }
@@ -274,6 +297,8 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
         await ffmpeg(['-i', source, '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', '192k', '-write_xing', '1', target]);
         manifest[rel(out, target)] = { source: sha, recipe: RECIPE };
       }
+      manifest[rel(out, target)] ??= { source: sha, recipe: RECIPE };
+      rememberOutputs(rel(out, target), [target]);
       placeMusic[place.id] = clean({ src: rel(out, target), volume: place.music.volume, underFilms: place.music.underFilms, credit: place.music.credit });
     } else {
       missing.push({ film: `music of ${place.id}`, kind: 'music', state: 'unrendered' });
@@ -283,13 +308,14 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   if (plan.music) {
     const receiptPath = worldPath(paths, paths.audio, 'music', 'music.json');
     const receipt = existsSync(receiptPath) ? readJson(receiptPath) : null;
-    const recording = recordedAudio(paths, receiptPath, receipt);
+    const stale = staleAudio(receipt, musicInputs(plan.music), receipt?.mp3 ? worldPath(paths, paths.audio, 'music', receipt.mp3) : null);
+    const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
       const target = join(out, 'audio', 'music.mp3');
       copyAsset(recording, target);
       music = clean({ src: rel(out, target), volume: plan.music.volume ?? 1, underFilms: plan.music.underFilms ?? 0.5, credit: plan.music.credit ?? receipt.credit });
     } else {
-      missing.push({ film: 'music', kind: 'music', state: 'unrendered' });
+      missing.push({ film: 'music', kind: 'music', state: stale ? 'stale' : 'unrendered', ...(stale ? { reasons: stale } : {}) });
     }
   }
 
@@ -303,7 +329,12 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     const key = filmId(place.id, object.id);
     if (!wantsFigure(object)) continue;
     const files = figureFiles(paths, key);
-    if (readJson(files.receipt, null)?.status !== 'completed' || !existsSync(files.glb)) continue;
+    const receipt = readJson(files.receipt, null);
+    const freshness = figureFreshness(files, receipt, figureInputs(paths, plan, place, object, key));
+    if (freshness.state !== 'current') {
+      missing.push({ film: `figure ${key}`, kind: 'figure', state: freshness.state, reasons: freshness.reasons, imported: freshness.imported ?? false });
+      continue;
+    }
     mkdirSync(join(out, 'figures'), { recursive: true });
     const model = join(out, 'figures', `${key}.glb`);
     const icon = join(out, 'figures', `${key}.webp`);
@@ -314,12 +345,17 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   const trackedProjects = [];
   const places = plan.places.map(place => {
     const loop = films.get(loopId(place.id));
+    const stillPath = place.still ? worldFile(paths, place.still, `places.${place.id}.still`) : null;
+    const stillSha256 = stillPath && existsSync(stillPath) ? sha256File(stillPath) : null;
     const hotspots = [];
     for (const object of place.objects) {
       const entry = films.get(filmId(place.id, object.id));
       if (!entry || reveals[filmId(place.id, object.id)] === null) continue;
       const selectionPath = worldPath(paths, paths.selections, `${place.id}-${object.id}.json`);
-      const selection = existsSync(selectionPath) ? readJson(selectionPath) : null;
+      const savedSelection = existsSync(selectionPath) ? readJson(selectionPath) : null;
+      const state = object.select ? selectionForBuild(savedSelection, object.select, stillSha256) : { selection: savedSelection, stale: null };
+      const selection = state.selection;
+      if (state.stale) staleOutlines.push({ key: `${place.id}-${object.id}`, reasons: state.stale.reasons });
       const outlineTrack = object.select && loop?.take?.sha
         ? usableTracking(paths, filmId(place.id, object.id), loop.take.sha, object.select) ?? undefined : undefined;
       if (outlineTrack) trackedProjects.push(readJson(worldPath(paths, paths.selections, filmId(place.id, object.id) + '.video.json')).projectId);
@@ -380,6 +416,8 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   writeJson(manifestPath, manifest);
   if (!issues.length && !delivery.length) {
     writeJson(join(out, 'world.json'), world);
+    manifest.worldInputsHash = buildInputsHash(paths, plan);
+    manifest.worldSha256 = sha256File(join(out, 'world.json'));
     // A draft cannot replace the last approved build's cost selection.
     if (!unapproved.length) {
       const served = new Set(mediaRefs(world));
@@ -389,16 +427,17 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
       recordSelection(paths.dir, 'build:tracking', trackedProjects.filter(Boolean), { unidentified: trackedProjects.filter(id => !id).length });
     }
   }
+  writeJson(manifestPath, manifest);
 
   // What a visitor can and cannot do.
   const reachable = new Set([world.start]);
   for (const place of places) for (const h of place.hotspots) if (h.to) reachable.add(h.to);
   const deadEnds = places.filter(p => !p.hotspots.some(h => h.to)).map(p => p.id);
   const unreachable = places.filter(p => !reachable.has(p.id)).map(p => p.id);
-  return { world, issues, delivery, missing, deadEnds, unreachable, films: films.size, out, unapproved };
+  return { world, issues, delivery, missing, staleOutlines, deadEnds, unreachable, films: films.size, out, unapproved };
 }
 
-function report({ world, issues, delivery = [], missing, deadEnds, unreachable, films, out, unapproved = [] }, id) {
+function report({ world, issues, delivery = [], missing, staleOutlines = [], deadEnds, unreachable, films, out, unapproved = [] }, id) {
   if (issues.length) {
     log.fail('world.json would not be valid:');
     for (const issue of issues) log.info(issue);
@@ -417,7 +456,11 @@ function report({ world, issues, delivery = [], missing, deadEnds, unreachable, 
   if (missing.length) {
     log.warn(`Not in the world yet (${missing.length}):`);
     const states = { finalize: 'approved as a 480p draft, not yet made at 1080p: node world render' };
-    for (const m of missing) log.info(`${m.film} — ${states[m.state] ?? m.state}`);
+    for (const m of missing) log.info(`${m.film} — ${states[m.state] ?? m.state}${m.reasons?.length ? ` (${m.reasons.join('; ')})` : ''}`);
+  }
+  if (staleOutlines.length) {
+    log.warn(`Stale outlines left out (${staleOutlines.length}):`);
+    for (const outline of staleOutlines) log.info(`${outline.key} — ${outline.reasons.join('; ')}`);
   }
   if (unapproved.length) log.warn(`A draft: ${unapproved.length} film${unapproved.length === 1 ? ' has' : 's have'} no approved take yet and use${unapproved.length === 1 ? 's' : ''} the newest unrejected one (${unapproved.join(', ')}). A draft cannot be submitted to the gallery. Before hosting, approve individually or use "Approve this build’s takes" on node world review ${id}, then build again without --drafts. Unchanged films are not re-encoded.`);
   const endings = new Set(world.places.filter(p => p.ending).map(p => p.id));

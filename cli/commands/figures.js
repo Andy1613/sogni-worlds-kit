@@ -6,7 +6,7 @@ import { readPlan } from '../lib/plan.js';
 import { resolveWorldId, shown, filmId, worldFile, worldPath } from '../lib/paths.js';
 import { readJson, writeJson, sha256 } from '../lib/files.js';
 import { connect } from '../lib/sogni.js';
-import { cutoutOf, figureFiles, figureModels, FIGURE_MODELS, FIGURE_QUALITY, headNoun, matteJob, meshJob, plateContext, plateJob, platePrompt } from '../lib/figures.js';
+import { cutoutOf, figureFiles, figureFreshness, figureInputs, figureModels, FIGURE_MODELS, FIGURE_QUALITY, headNoun, matteJob, meshJob, plateContext, plateJob } from '../lib/figures.js';
 import { contentFilterOff } from './render.js';
 import { nextStep } from './status.js';
 
@@ -33,8 +33,10 @@ export const usage = `node world figures [world] [--only <place-object> ...] [--
   run builds the meshes from those same plates.
 
   Writes figures/<place>-<object>.{context.png,plate.png,png,glb,json}. A
-  finished figure is never made again unless you pass --force. Turn every one
-  over in the player before you share the world: the back, the underside and
+  A finished figure is reused while its source, selection, close look, prompt,
+  quality and models match its receipt; changed inputs regenerate it. --force
+  regenerates it anyway. Turn every one over in the player before you share
+  the world: the back, the underside and
   any face are where a figure goes wrong.`;
 
 export const wantsFigure = object => object.figure === true || (object.collect === true && object.figure !== false);
@@ -49,11 +51,18 @@ export async function run(argv) {
     const key = filmId(place.id, object.id);
     if (!wantsFigure(object) || (only && !only.has(key))) continue;
     const files = figureFiles(paths, key);
-    const done = readJson(files.receipt, null)?.status;
-    if (!values.force && ((done === 'completed' && existsSync(files.glb)) || (values.cutouts && done === 'cut'))) continue;
+    const previous = readJson(files.receipt, null);
+    const inputs = figureInputs(paths, plan, place, object, key);
+    const state = figureFreshness(files, previous, inputs);
+    if (!values.force && (state.state === 'current' || (values.cutouts && state.state === 'cut'))) continue;
+    if (previous?.importedFrom) {
+      log.warn(`${key}: imported GLB is unavailable (${state.reasons.join('; ')}); restore the imported files before building`);
+      continue;
+    }
     const mask = worldPath(paths, paths.selections, `${key}.png`);
     if (!existsSync(mask)) { log.warn(`${key}: no outline yet; run node world select ${id} --only ${key}`); continue; }
-    todo.push({ place, object, key, files, mask });
+    if (!inputs) { log.warn(`${key}: figure source or selection mask is missing`); continue; }
+    todo.push({ place, object, key, files, mask, inputs });
   }
   if (only) for (const key of only) if (!todo.some(t => t.key === key)) log.warn(`${key}: not a collectible, already made, or not outlined`);
   if (!todo.length) { log.ok('Every figure is made.'); log.next(nextStep(id)); return 0; }
@@ -64,7 +73,7 @@ export async function run(argv) {
   const failed = [];
   try {
     log.title(`Making ${todo.length} figure${todo.length === 1 ? '' : 's'} (plates by ${models.plate}, ${FIGURE_MODELS.mesh}, ${FIGURE_QUALITY.meshTargetFaces.toLocaleString()} triangles)`);
-    for (const { place, object, key, files, mask } of todo) {
+    for (const { place, object, key, files, mask, inputs } of todo) {
       mkdirSync(files.dir, { recursive: true });
       const previous = readJson(files.receipt, null);
       if (previous?.status === 'submitting' && !values.force) {
@@ -72,20 +81,16 @@ export async function run(argv) {
         continue;
       }
       // The lossless original when there is one: the crop is what the plate is drawn from.
-      const photoPath = place.photo ? worldFile(paths, place.photo, `places.${place.id}.photo`) : null;
-      const photo = photoPath && existsSync(photoPath) ? photoPath : null;
-      const source = photo ?? worldFile(paths, place.still, `places.${place.id}.still`);
-      const closeLookPath = !object.goes && object.reveal?.still ? worldFile(paths, object.reveal.still, `places.${place.id}.objects.${object.id}.reveal.still`) : null;
-      const closeLook = closeLookPath && existsSync(closeLookPath) ? closeLookPath : null;
+      const { source, closeLook, ...figureInputFields } = inputs;
       const noun = object.figureNoun ?? headNoun(object.target || object.label);
-      const prompt = platePrompt(object.figureLook ?? object.target ?? object.figureName ?? noun, { closeLook: Boolean(closeLook) });
-      const receipt = { key, place: place.id, object: object.id, label: object.label, noun, source: shown(source), sourceSha256: sha256(readFileSync(source)), maskSha256: sha256(readFileSync(mask)),
-        ...(closeLook ? { closeLook: shown(closeLook), closeLookSha256: sha256(readFileSync(closeLook)) } : {}), prompt, quality: FIGURE_QUALITY, models };
+      const prompt = figureInputFields.prompt;
+      const receipt = { key, place: place.id, object: object.id, label: object.label, ...figureInputFields, source: shown(source),
+        ...(closeLook ? { closeLook: shown(closeLook) } : {}) };
       let cut = null;
       try {
         // A plate already made from these same inputs (--cutouts, or a mesh that failed) is reused.
         const reuse = !values.force && ['cut', 'failed'].includes(previous?.status) && previous.plateSha256 && existsSync(files.plate)
-          && ['sourceSha256', 'maskSha256', 'closeLookSha256', 'prompt'].every(field => previous[field] === receipt[field]) && sha256(readFileSync(files.plate)) === previous.plateSha256;
+          && ['noun', 'sourceSha256', 'maskSha256', 'closeLookSha256', 'prompt', 'quality', 'models'].every(field => JSON.stringify(previous[field]) === JSON.stringify(receipt[field])) && sha256(readFileSync(files.plate)) === previous.plateSha256;
         if (reuse) cut = { crop: previous.crop, plateProject: previous.plateProject, matteProject: previous.matteProject, plateSha256: previous.plateSha256, cutoutSha256: previous.cutoutSha256, plate: readFileSync(files.plate) };
         else {
           log.step(`${key}: drawing "${noun}" alone on a plate`);
