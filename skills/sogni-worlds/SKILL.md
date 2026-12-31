@@ -2,7 +2,7 @@
 name: sogni-worlds
 description: Build a world with the Sogni Worlds Kit — an interactive, cinematic, click-through world painted from a concept or made from the user's photos (each place comes alive; clicking an object plays a MiniMax H3 film to the next place; narration, music, fatal choices, endings and 3D collectibles). Use when the user asks to build, plan, render, review, publish or submit a world to the Sogni Worlds public gallery, a photo world, an interactive travel story, a choose-your-own-adventure video story or a click-through adventure from photos or from an idea, or mentions worlds.sogni.ai or the Sogni Worlds Kit.
 metadata:
-  version: "0.4.1"
+  version: "0.5.0"
   homepage: https://github.com/Sogni-AI/sogni-worlds-kit
   openclaw:
     emoji: "🌍"
@@ -122,7 +122,9 @@ Rules that matter even before you open AGENTS.md:
     reference-to-video), MiniMax H3 Control (`-m minimax-h3-control --workflow v2v`,
     Unlimited — `depth`/`hed`/`mlsd`/`pose`/`inpaint`; accepts lossless moving
     `--mask-video` MP4s straight from `node world track` / SAM 3.1 Video), MiniMax
-    H3 Singularity V3 (`-m minimax-h3-r2v-prism --no-filter`, Unlimited mature R2V), LTX 2.5
+    H3 Singularity V3 (`-m minimax-h3-r2v-singularity-v3 --no-filter`, default) &
+    Prism (`-m minimax-h3-r2v-prism --no-filter`, original V2; Unlimited mature
+    R2V), LTX 2.5
     & LTX 2.3 (`ltx25-22b-int8_*`, `ltx23-22b-fp8_*`, Unlimited up to 20 s; LTX 2.3
     also supports voice/persona ID-LoRA `referenceAudioIdentity`), RelayVSR
     (`--upscale-video <clip> --upscale-model relayvsr --upscale-resolution 2160`,
