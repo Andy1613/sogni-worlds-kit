@@ -241,8 +241,9 @@ export async function run(argv) {
       const prompt = videoSelectionPrompt(object.select, Number(values.frame), Number(values['object-index']));
       if (prompt.frameIndex >= source.frames) throw new Error('The selected frame is outside ' + place.id + "'s loop");
       const inputsHash = videoSelectionHash(sourceSha256, prompt, object.select.cleanup);
-      // The approved still selection of the same clicks bounds where the object can be (its outline's box).
-      // A missing, stale or unreadable still selection only means less cleanup, never a failed run.
+      // The approved still outline bounds where tracking can keep object pieces.
+      // Reuse it only while its prompt, settings and source still are current.
+      // Missing or stale selection only means less cleanup, never a failed run.
       let near = null;
       try {
         const stillPath = worldPath(paths, paths.selections, key + '.json');
