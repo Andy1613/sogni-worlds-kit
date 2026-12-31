@@ -43,7 +43,7 @@ test('build and export work with build/, renders/ and photos/ kept on another di
   mkdirSync(paths.stills);
   await sharp({ create: { width: 192, height: 128, channels: 3, background: '#335577' } }).jpeg().toFile(join(paths.stills, 'a.jpg'));
   await take(paths, 'a-loop', 1, { kind: 'loop', seconds: 1, source: 'testsrc2=size=SIZE:rate=24', verdict: 'approved' });
-  const plan = { id: 'disk', title: 'Disk', places: [{ id: 'a', title: 'A', still: 'stills/a.jpg', loop: { frames: 124, action: 'x', sound: 'y' }, objects: [] }] };
+  const plan = { id: 'disk', title: 'Disk', places: [{ id: 'a', title: 'A', still: 'stills/a.jpg', loop: { frames: 24, action: 'x', sound: 'y' }, objects: [] }] };
   await assert.rejects(buildWorld({ paths, plan, say: quiet }), /"build" in .* is a link to .*build, outside the world/);
   assert.deepEqual(readdirSync(join(disk, 'build')), []);
   trustLinks(paths.dir);
@@ -87,7 +87,9 @@ async function take(paths, film, number, { kind, seconds, source, verdict, tone 
   await syntheticVideo(video, { source, seconds, tone });
   const sha = sha256File(video);
   writeJson(join(paths.renders, film, `take-${number}.json`), {
-    film, take: number, kind, projectId: `${film}-${number}`, width: 96, height: 64, status: 'completed', sha256: sha,
+    film, take: number, kind, projectId: `${film}-${number}`, width: 96, height: 64,
+    frames: Math.round(seconds * 24), // Match current render receipts; duration invalidation is tested in takes-stale.test.js.
+    status: 'completed', sha256: sha,
   });
   if (verdict) recordVerdict(paths, sha, { film, take: number, verdict, note: '', by: 'you' });
   return sha;
@@ -99,6 +101,7 @@ test('build assembles a playable world from approved takes only', async () => {
   await sharp({ create: { width: 192, height: 128, channels: 3, background: '#335577' } }).png().toFile(join(paths.stills, 'a.png'));
   await sharp({ create: { width: 192, height: 128, channels: 3, background: '#aa7733' } }).jpeg().toFile(join(paths.stills, 'b.jpg'));
 
+  // These plans use 24 fps durations matching the synthetic takes below.
   const plan = {
     id: 'mini', title: 'Mini', order: 'linear', voices: {}, music: null,
     places: [
@@ -320,7 +323,7 @@ test('build resolves multi-speaker unrecorded narration lines and rejects escapi
         speaker: 'Fallback',
         lines: ['Pick up the phone.', { voice: 'hero', text: 'Who is this?' }, { voice: 'unknown', text: 'Stay quiet.' }],
       },
-      loop: { frames: 124, action: 'x', sound: 'y' },
+      loop: { frames: 48, action: 'x', sound: 'y' },
       objects: [],
     }],
   };

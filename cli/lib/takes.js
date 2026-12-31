@@ -143,6 +143,7 @@ export function listTakes(paths, film, verdicts = readVerdicts(paths), notes = r
         }
         const currentModel = isPartnerFilm(filmPlan.model) ? filmPlan.model : MODEL;
         if (journal.model && journal.model !== currentModel) staleReasons.push('model changed');
+        // A rendered take cannot inherit approval after the plan changes its requested frame count.
         if (journal.frames && filmPlan.frames && journal.frames !== filmPlan.frames) staleReasons.push('duration changed');
         const currentPushIn = filmPlan.kind === 'crossing' && filmPlan.pushIn ? filmPlan.pushIn : null;
         if (JSON.stringify(journal.pushIn ?? null) !== JSON.stringify(currentPushIn)) staleReasons.push('push-in changed');
