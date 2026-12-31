@@ -81,7 +81,10 @@ export function figureInputs(paths, plan, place, object, key) {
   };
 }
 
-/** Compare a receipt with current inputs and the artifacts that build serves. */
+/**
+ * Generated figures are stale when inputs change and unavailable when required
+ * source or output files cannot be used; imported figures are handled separately.
+ */
 export function figureFreshness(paths, files, receipt, inputs) {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return { state: 'missing', reasons: ['figure receipt is missing'] };
   const outputs = [];
