@@ -128,6 +128,8 @@ export function listTakes(paths, film, verdicts = readVerdicts(paths), notes = r
       const screen = existsSync(files.screen) ? readJson(files.screen) : null;
       const sha = journal.sha256 ?? null;
       const rendered = Object.fromEntries((journal.references ?? []).filter(r => r.role !== 'keyframe').map(r => [r.role, r.sha256]));
+      // An approval belongs to the stills and render inputs used for that take.
+      // Keep each mismatch as a reason so status can explain the targeted retake.
       const staleReasons = [];
       if (ends) for (const role of ['first', 'last']) {
         if (ends[role] && rendered[role] && ends[role] !== rendered[role]) staleReasons.push(`${role} picture changed`);
