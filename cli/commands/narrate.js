@@ -12,6 +12,7 @@ import { connect, describeBilling } from '../lib/sogni.js';
 import { levelAudio } from '../lib/finish.js';
 import { loudness } from '../lib/screen.js';
 import { SPEECH_MODELS, STUDIO_VOICES, SPEECH_LIMITS, renderAudio, samples, pauses, ending, lineTimes, writeBytes } from '../lib/audio.js';
+// Shared input and dialogue helpers keep status freshness checks aligned with narration rendering.
 import { narrationInputs, conversationInputs, staleAudio, lineText, voiceRuns, DIALOGUE_TURN_GAP as TURN_GAP } from '../lib/audio-freshness.js';
 export { lineText, voiceRuns, TURN_GAP };
 
@@ -118,6 +119,7 @@ export async function run(argv) {
     const journal = existsSync(journalPath) ? readJson(journalPath) : null;
     const inputs = conversationInputs(plan, paths, place) ?? narrationInputs(plan, paths, place);
     const stale = inputs && staleAudio(journal, inputs, journal?.mp3 ? join(dir, journal.mp3) : null, paths);
+    // Archive a completed take before rerendering so changed inputs never overwrite reviewable audio.
     if (stale && !values.retake?.includes(place.id)) {
       log.info(`${place.id}: narration inputs changed (${stale.join('; ')}); keeping the previous take and rendering again`);
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -280,6 +282,7 @@ async function narrateConversation({ session, plan, paths, place, dir, runs }) {
     let done = existsSync(journalPath) ? readJson(journalPath) : null;
     const inputs = conversationInputs(plan, paths, place)?.parts[index];
     const stale = staleAudio(done, inputs);
+    // Rebuild only the changed speaker part, then join all current parts into the conversation again.
     if (stale) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       for (const file of [journalPath, raw]) if (existsSync(file)) {
