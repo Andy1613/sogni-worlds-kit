@@ -99,6 +99,7 @@ export async function run(argv) {
     log.step(`Signed in as ${session.username}. Billing: ${describeBilling(session.billing)}`);
     for (const { place, object, key, file, inputsHash, resume } of todo) {
       const source = await samSource(paths, place);
+      // Share this prompt builder with the freshness hash so SAM receives the exact inputs status compares.
       const prompt = samPrompt(object.select);
       let journal = resume ?? {
         key, place: place.id, object: object.id, model: SAM_MODEL, prompt, inputsHash, stillSha256: source.stillSha256,
