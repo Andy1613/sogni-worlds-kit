@@ -9,6 +9,7 @@ import { maskOutline } from './outline.js';
 import { sha256, sha256File } from './files.js';
 import { FFMPEG, probeTrackingVideo } from './media.js';
 import { samPrompt } from './selection-state.js';
+import { inspectAssetFile } from './integrity.js';
 
 export const SAM_VIDEO_MODEL = 'sam3_video_segment_fp16';
 
@@ -196,21 +197,22 @@ export function trackingAttempt(paths, key) {
 export function maskIntact(paths, receipt) {
   if (!/^[a-z0-9_-]+\.mask\.mp4$/.test(receipt.mask ?? '') || typeof receipt.maskSha256 !== 'string') return false;
   const mask = worldPath(paths, paths.selections, 'video', receipt.mask);
-  return existsSync(mask) && sha256File(mask) === receipt.maskSha256;
+  return inspectAssetFile(paths, mask, { expectedSha256: receipt.maskSha256 }).state === 'current';
 }
 
 /** The traced outlines a build uses are present and unchanged (the mask may still be missing). */
 export function outlinesIntact(paths, receipt) {
   if (!/^[a-z0-9_-]+\.outlines\.json$/.test(receipt.outlines ?? '') || typeof receipt.outlinesSha256 !== 'string') return false;
   const outlines = worldPath(paths, paths.selections, 'video', receipt.outlines);
-  return existsSync(outlines) && sha256File(outlines) === receipt.outlinesSha256;
+  return inspectAssetFile(paths, outlines, { expectedSha256: receipt.outlinesSha256 }).state === 'current';
 }
 
 /** Lost local output is collected from its existing paid project, not regenerated. */
 export function trackingArtifactsAvailable(paths, receipt) {
   if (!/^[a-z0-9_-]+\.mask\.mp4$/.test(receipt.mask ?? '') || !/^[a-z0-9_-]+\.outlines\.json$/.test(receipt.outlines ?? '')) return false;
   const mask = worldPath(paths, paths.selections, 'video', receipt.mask), outlines = worldPath(paths, paths.selections, 'video', receipt.outlines);
-  return existsSync(mask) && existsSync(outlines) && sha256File(mask) === receipt.maskSha256 && sha256File(outlines) === receipt.outlinesSha256;
+  return inspectAssetFile(paths, mask, { expectedSha256: receipt.maskSha256 }).state === 'current' &&
+    inspectAssetFile(paths, outlines, { expectedSha256: receipt.outlinesSha256 }).state === 'current';
 }
 
 /** Inspect a saved track without making optional tracking a build blocker. */
@@ -241,7 +243,7 @@ export function inspectTracking(paths, key, sourceSha256, select) {
   let track;
   try {
     trackingSourceFile(paths, path);
-    if (sha256File(path) !== receipt.outlinesSha256) return { state: 'unavailable', reasons: ['tracked outline file changed'] };
+    if (inspectAssetFile(paths, path, { expectedSha256: receipt.outlinesSha256 }).state !== 'current') return { state: 'unavailable', reasons: ['tracked outline file changed'] };
     track = JSON.parse(readFileSync(path, 'utf8'));
   } catch { return { state: 'unavailable', reasons: ['tracked outline file is unreadable'] }; }
   if (!Array.isArray(track.frames) || track.frames.length !== source.frames || track.width !== source.width ||

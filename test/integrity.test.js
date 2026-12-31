@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { sha256 } from '../cli/lib/files.js';
-import { inspectAsset } from '../cli/lib/integrity.js';
+import { inspectAsset, inspectAssetFile } from '../cli/lib/integrity.js';
 
 test('integrity is the single source for present, missing, changed and unsupported assets', t => {
   const root = mkdtempSync(join(tmpdir(), 'world-integrity-'));
@@ -17,4 +17,6 @@ test('integrity is the single source for present, missing, changed and unsupport
   assert.equal(inspectAsset(root, 'stills/missing.jpg').state, 'missing');
   assert.equal(inspectAsset(root, '../outside.jpg').state, 'unavailable');
   assert.deepEqual(inspectAsset(root, 'stills/a.jpg', { checks: [() => 'receipt mismatch'] }).reasons, ['receipt mismatch']);
+  assert.equal(inspectAssetFile({ dir: root }, join(root, 'stills/a.jpg'), { expectedSha256: hash }).state, 'current');
+  assert.equal(inspectAssetFile({ dir: root }, join(root, '../outside.jpg')).state, 'unavailable');
 });

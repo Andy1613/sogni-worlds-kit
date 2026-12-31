@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256, sha256File } from './files.js';
 import { worldFile } from './paths.js';
+import { inspectAssetFile } from './integrity.js';
 
 export const DIALOGUE_TURN_GAP = 0.35;
 export const lineText = line => String(line !== null && typeof line === 'object' ? line.text ?? '' : line);
@@ -24,7 +25,8 @@ function voiceInput(plan, paths, name) {
   let referenceSha256 = null;
   if (voice?.clone) {
     const reference = worldFile(paths, voice.clone, `voices.${name}.clone`);
-    if (existsSync(reference)) referenceSha256 = sha256(readFileSync(reference));
+    const inspected = inspectAssetFile(paths, reference);
+    if (inspected.state === 'current') referenceSha256 = inspected.sha256;
   } else if (voice?.design) {
     const anchor = join(paths.voices, `${name}.designed.wav`);
     const metaFile = join(paths.voices, `${name}.designed.json`);
@@ -33,8 +35,9 @@ function voiceInput(plan, paths, name) {
     if (existsSync(anchor) && existsSync(metaFile)) {
       let meta;
       try { meta = JSON.parse(readFileSync(metaFile, 'utf8')); } catch { meta = null; }
-      referenceSha256 = meta?.design === String(voice.design) && meta?.script === sample
-        ? sha256(readFileSync(anchor)) : 'stale-designed-voice';
+      const inspected = inspectAssetFile(paths, anchor);
+      referenceSha256 = meta?.design === String(voice.design) && meta?.script === sample && inspected.state === 'current'
+        ? inspected.sha256 : 'stale-designed-voice';
     }
   }
   const mode = !voice || voice.studio ? 'studio' : voice.design ? 'designed' : 'clone';
@@ -83,12 +86,13 @@ export function musicInputs(music) {
 }
 
 /** Legacy receipts remain usable unless a field they recorded proves an input changed. */
-export function staleAudio(receipt, current, artifactPath) {
+export function staleAudio(receipt, current, artifactPath, paths) {
   if (receipt?.status !== 'completed' || !current) return null;
   const reasons = [];
   if (artifactPath !== undefined) {
-    if (!artifactPath || !existsSync(artifactPath)) reasons.push('audio file missing');
-    else if (receipt.sha256 && sha256File(artifactPath) !== receipt.sha256) reasons.push('audio file changed');
+    const inspected = artifactPath && paths ? inspectAssetFile(paths, artifactPath) : null;
+    if (!inspected || inspected.state !== 'current') reasons.push('audio file missing');
+    else if (receipt.sha256 && inspected.sha256 !== receipt.sha256) reasons.push('audio file changed');
   }
   if (receipt.inputsHash) return receipt.inputsHash === current.inputsHash ? (reasons.length ? reasons : null) : [...reasons, 'audio inputs changed'];
   if (current.parts) for (const [index, part] of current.parts.entries()) {

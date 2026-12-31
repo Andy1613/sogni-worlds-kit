@@ -6,6 +6,7 @@ import { readPlan, filmsOf } from '../lib/plan.js';
 import { filmId, loopId, resolveWorldId, shown, worldFile, worldPath } from '../lib/paths.js';
 import { readJson, sha256, sha256File, writeJson } from '../lib/files.js';
 import { currentSelectionInputs, staleSelection } from '../lib/selection-state.js';
+import { inspectAssetFile } from '../lib/integrity.js';
 import { approvedTake, listTakes } from '../lib/takes.js';
 import { acquireRenderLock } from '../lib/renderlock.js';
 import { probeTrackingVideo } from '../lib/media.js';
@@ -247,7 +248,8 @@ export async function run(argv) {
         const stillPath = worldPath(paths, paths.selections, key + '.json');
         const still = existsSync(stillPath) ? readJson(stillPath) : null;
         const stillFile = place.still ? worldFile(paths, place.still, `places.${place.id}.still`) : null;
-        const stillSha256 = stillFile && existsSync(stillFile) ? sha256File(stillFile) : null;
+        const stillAsset = stillFile ? inspectAssetFile(paths, stillFile) : null;
+        const stillSha256 = stillAsset?.state === 'current' ? stillAsset.sha256 : null;
         if (still?.status === 'completed' && !staleSelection(still, currentSelectionInputs(object.select, stillSha256))) near = outlineBox(still.outline);
       } catch { near = null; }
       const previous = unfinishedAttempt(paths, key) ?? latestAttempt(paths, key, inputsHash);

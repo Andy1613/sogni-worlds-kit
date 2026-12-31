@@ -3,6 +3,7 @@ import { join, relative, resolve } from 'node:path';
 import { readJson, sha256, sha256File } from './files.js';
 import { filmsOf } from './plan.js';
 import { isInsideWorld } from './paths.js';
+import { inspectAssetFile } from './integrity.js';
 import { mediaRefs } from './worldjson.js';
 import { approvedTake, listTakes, readNotes, readVerdicts } from './takes.js';
 import { isDraft } from './seedance.js';
@@ -52,12 +53,12 @@ export function buildInputsHash(paths, plan) {
 
   const entries = [...files].sort().map(file => ({
     path: relative(paths.dir, file).split('\\').join('/'),
-    sha256: existsSync(file) ? sha256File(file) : null,
+    sha256: inspectAssetFile(paths, file).sha256,
   }));
-  return sha256(JSON.stringify({ version: 1, planSha256: existsSync(paths.plan) ? sha256File(paths.plan) : null, selectedTakes, entries }));
+  return sha256(JSON.stringify({ version: 1, planSha256: inspectAssetFile(paths, paths.plan).sha256, selectedTakes, entries }));
 }
 
-export const buildOutputsHash = files => sha256(JSON.stringify(files.map(file => existsSync(file) ? sha256File(file) : null)));
+export const buildOutputsHash = (paths, files) => sha256(JSON.stringify(files.map(file => inspectAssetFile(paths, file).sha256)));
 
 /** Old builds without an input fingerprint need one rebuild to establish it. */
 export function buildIsStale(paths, plan) {
@@ -65,7 +66,7 @@ export function buildIsStale(paths, plan) {
   if (!existsSync(world)) return false;
   const manifest = readJson(join(paths.build, '.manifest.json'), {});
   if (manifest.worldInputsHash !== buildInputsHash(paths, plan)) return true;
-  if (manifest.worldSha256 && sha256File(world) !== manifest.worldSha256) return true;
+  if (manifest.worldSha256 && inspectAssetFile(paths, world, { expectedSha256: manifest.worldSha256 }).state !== 'current') return true;
   const served = new Set(mediaRefs(readJson(world, {})));
   for (const entry of Object.values(manifest)) {
     if (!Array.isArray(entry?.outputs) || !Array.isArray(entry.outputsStat)) continue;

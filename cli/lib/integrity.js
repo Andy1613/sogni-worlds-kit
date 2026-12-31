@@ -25,3 +25,8 @@ export function inspectAsset(worldDir, name, { expectedSha256, checks = [] } = {
   }
   return { state: reasons.length ? 'stale' : 'current', file, sha256, reasons };
 }
+
+/** Inspect an absolute path resolved from a world's paths object. */
+export function inspectAssetFile(paths, file, options) {
+  return inspectAsset(paths.dir, relative(paths.dir, file), options);
+}

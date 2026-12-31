@@ -120,6 +120,11 @@ on its neighbours, an optional box) to Segment Anything 3 on a 1536-pixel copy o
 the still. It traces the returned mask into an SVG outline and draws a preview so
 the agent can check it grabbed the right thing.
 
+The shared `inspectAsset` check validates world-local paths, file availability and
+current bytes for stills, audio references and outputs, figure artifacts, and
+tracking artifacts. Feature-specific fingerprints and receipts add their own
+reasons on top of that common file check.
+
 Each completed outline records a fingerprint of its selection settings and still.
 `status` marks it stale when those inputs change, and `next` offers a targeted
 `select --only <place>-<object>` to refresh it. The build leaves a stale outline

@@ -18,6 +18,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { readJson, sha256, sha256File, writeJson } from './files.js';
 import { ROOT, worldFile, worldPath } from './paths.js';
+import { inspectAssetFile } from './integrity.js';
 import { MODEL } from './h3.js';
 import { filmPrompt, isDraft, isPartnerFilm } from './seedance.js';
 
@@ -147,7 +148,7 @@ export function listTakes(paths, film, verdicts = readVerdicts(paths), notes = r
         if (JSON.stringify(journal.pushIn ?? null) !== JSON.stringify(currentPushIn)) staleReasons.push('push-in changed');
         const currentKeyframes = (filmPlan.keyframes ?? []).map(k => {
           const file = k.image ? worldFile(paths, k.image, `${filmPlan.id}: keyframe`) : null;
-          return { role: 'keyframe', path: k.image, frame: k.frame, sha256: file && existsSync(file) ? sha256File(file) : null };
+          return { role: 'keyframe', path: k.image, frame: k.frame, sha256: file ? inspectAssetFile(paths, file).sha256 : null };
         });
         const oldKeyframes = (journal.references ?? []).filter(r => r.role === 'keyframe').map(({ role, path, frame, sha256 }) => ({ role, path, frame, sha256 }));
         if (JSON.stringify(oldKeyframes) !== JSON.stringify(currentKeyframes)) staleReasons.push('keyframes changed');
@@ -174,9 +175,10 @@ function endShas(paths, film) {
   const sha = relative => {
     if (!relative) return null;
     const file = worldFile(paths, relative, `${film.id ?? 'film'}: still`);
-    if (!existsSync(file)) return null;
+    const inspected = inspectAssetFile(paths, file);
+    if (inspected.state !== 'current') return null;
     const key = `${file}:${statSync(file).mtimeMs}`;
-    if (!shaCache.has(key)) shaCache.set(key, sha256File(file));
+    if (!shaCache.has(key)) shaCache.set(key, inspected.sha256);
     return shaCache.get(key);
   };
   return { first: sha(film.first), last: sha(film.last) };

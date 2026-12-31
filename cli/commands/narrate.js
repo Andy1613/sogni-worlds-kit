@@ -117,7 +117,7 @@ export async function run(argv) {
     }
     const journal = existsSync(journalPath) ? readJson(journalPath) : null;
     const inputs = conversationInputs(plan, paths, place) ?? narrationInputs(plan, paths, place);
-    const stale = inputs && staleAudio(journal, inputs, journal?.mp3 ? join(dir, journal.mp3) : null);
+    const stale = inputs && staleAudio(journal, inputs, journal?.mp3 ? join(dir, journal.mp3) : null, paths);
     if (stale && !values.retake?.includes(place.id)) {
       log.info(`${place.id}: narration inputs changed (${stale.join('; ')}); keeping the previous take and rendering again`);
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');

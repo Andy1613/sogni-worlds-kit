@@ -88,7 +88,7 @@ export async function run(argv) {
   }
   const existing = existsSync(journalPath) ? readJson(journalPath) : null;
   const inputs = musicInputs(music);
-  const stale = staleAudio(existing, inputs, existing?.mp3 ? worldPath(paths, dir, existing.mp3) : null);
+  const stale = staleAudio(existing, inputs, existing?.mp3 ? worldPath(paths, dir, existing.mp3) : null, paths);
   if (stale && !values.retake) {
     log.info(`Music inputs changed (${stale.join('; ')}); keeping the previous take and composing again`);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');

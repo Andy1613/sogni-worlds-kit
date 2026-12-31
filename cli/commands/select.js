@@ -6,6 +6,7 @@ import { readPlan } from '../lib/plan.js';
 import { readJson, sha256, writeJson } from '../lib/files.js';
 import { maskOutline, readMask } from '../lib/outline.js';
 import { currentSelectionInputs, selectionAction, samPrompt } from '../lib/selection-state.js';
+import { inspectAssetFile } from '../lib/integrity.js';
 import { connect, describeBilling, downloadResult, RefusedError, safeError, waitForProject, watchRefusals } from '../lib/sogni.js';
 import { log } from '../lib/log.js';
 import { nextStep } from './status.js';
@@ -69,7 +70,8 @@ export async function run(argv) {
       const file = worldPath(paths, paths.selections, `${key}.json`);
       const previous = existsSync(file) ? readJson(file) : null;
       const stillPath = worldFile(paths, place.still, `places.${place.id}.still`);
-      const stillSha256 = existsSync(stillPath) ? sha256(readFileSync(stillPath)) : null;
+      const stillAsset = inspectAssetFile(paths, stillPath);
+      const stillSha256 = stillAsset.state === 'current' ? stillAsset.sha256 : null;
       const current = currentSelectionInputs(object.select, stillSha256);
       const inputsHash = current.inputsHash;
       const action = selectionAction(previous, current, { named: only.has(key), redo: values.redo });

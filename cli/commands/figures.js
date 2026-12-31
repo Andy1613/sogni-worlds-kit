@@ -53,7 +53,7 @@ export async function run(argv) {
     const files = figureFiles(paths, key);
     const previous = readJson(files.receipt, null);
     const inputs = figureInputs(paths, plan, place, object, key);
-    const state = figureFreshness(files, previous, inputs);
+    const state = figureFreshness(paths, files, previous, inputs);
     if (!values.force && (state.state === 'current' || (values.cutouts && state.state === 'cut'))) continue;
     if (previous?.importedFrom) {
       log.warn(`${key}: imported GLB is unavailable (${state.reasons.join('; ')}); restore the imported files before building`);

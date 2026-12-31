@@ -12,6 +12,7 @@ import { readRenderLock } from '../lib/renderlock.js';
 import { readJson, sha256 } from '../lib/files.js';
 import { buildIsStale } from '../lib/build-freshness.js';
 import { currentSelectionInputs, staleSelection } from '../lib/selection-state.js';
+import { inspectAssetFile } from '../lib/integrity.js';
 import { inspectTracking } from '../lib/video-selection.js';
 import { narrationInputs, conversationInputs, musicInputs, staleAudio } from '../lib/audio-freshness.js';
 import { PHOTO_EXTENSIONS } from '../lib/stills.js';
@@ -45,7 +46,8 @@ export function gather(id) {
   const filmById = new Map(films.map(film => [film.id, film]));
   for (const place of plan.places) {
     const stillPath = place.still ? worldFile(paths, place.still, `places.${place.id}.still`) : null;
-    const stillSha256 = stillPath && existsSync(stillPath) ? sha256(readFileSync(stillPath)) : null;
+    const stillAsset = stillPath ? inspectAssetFile(paths, stillPath) : null;
+    const stillSha256 = stillAsset?.state === 'current' ? stillAsset.sha256 : null;
     for (const object of place.objects) {
       if (!object.select) continue;
       const key = filmId(place.id, object.id);
@@ -110,7 +112,7 @@ export function gather(id) {
     if (!inputs) continue;
     const file = worldPath(paths, paths.audio, 'narration', ...(place.reveal ? ['reveals'] : []), `${place.id}.json`);
     const receipt = existsSync(file) ? readJson(file) : null;
-    const reasons = staleAudio(receipt, inputs, receipt?.mp3 ? worldPath(paths, paths.audio, 'narration', ...(place.reveal ? ['reveals'] : []), receipt.mp3) : null);
+    const reasons = staleAudio(receipt, inputs, receipt?.mp3 ? worldPath(paths, paths.audio, 'narration', ...(place.reveal ? ['reveals'] : []), receipt.mp3) : null, paths);
     if (reasons) staleNarration.push({ key: place.id, reasons });
   }
   // Close looks, in the order they are made: painted (node world reveals), one candidate picked, then looked at
@@ -122,14 +124,14 @@ export function gather(id) {
   const musicReceiptPath = worldPath(paths, paths.audio, 'music', 'music.json');
   const musicReceipt = existsSync(musicReceiptPath) ? readJson(musicReceiptPath) : null;
   const musicNeeded = Boolean(plan.music) && !musicReceipt;
-  const staleMusicReasons = staleAudio(musicReceipt, musicInputs(plan.music), musicReceipt?.mp3 ? worldPath(paths, paths.audio, 'music', musicReceipt.mp3) : null);
+  const staleMusicReasons = staleAudio(musicReceipt, musicInputs(plan.music), musicReceipt?.mp3 ? worldPath(paths, paths.audio, 'music', musicReceipt.mp3) : null, paths);
   // A collectible with an outline and no 3D figure yet (node world figures).
   const figuresNeeded = [], staleFigures = [], unavailableFigures = [];
   for (const place of plan.places) for (const object of place.objects ?? []) {
     if (!wantsFigure(object)) continue;
     const key = filmId(place.id, object.id), files = figureFiles(paths, key);
     const receipt = readJson(files.receipt, null);
-    const state = figureFreshness(files, receipt, figureInputs(paths, plan, place, object, key));
+    const state = figureFreshness(paths, files, receipt, figureInputs(paths, plan, place, object, key));
     if (state.state === 'stale') staleFigures.push({ key, reasons: state.reasons });
     else if (state.state === 'unavailable' && receipt) unavailableFigures.push({ key, reasons: state.reasons, imported: state.imported ?? false });
     else if (state.state !== 'current' && existsSync(worldPath(paths, paths.selections, `${key}.png`))) figuresNeeded.push(key);

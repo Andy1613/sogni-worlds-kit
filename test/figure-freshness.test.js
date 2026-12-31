@@ -26,17 +26,17 @@ test('a generated figure is current only while its source and selection inputs m
   const f = fixture(t);
   const inputs = figureInputs(f.paths, f.plan, f.place, f.object, f.key);
   const receipt = { ...inputs, status: 'completed', glbSha256: sha256('glb'), cutoutSha256: sha256('cutout') };
-  assert.equal(figureFreshness(f.files, receipt, inputs).state, 'current');
+  assert.equal(figureFreshness(f.paths, f.files, receipt, inputs).state, 'current');
 
   writeFileSync(join(f.paths.dir, f.place.still), 'edited still');
   const changed = figureInputs(f.paths, f.plan, f.place, f.object, f.key);
-  assert.deepEqual(figureFreshness(f.files, receipt, changed), { state: 'stale', reasons: ['sourceSha256 changed'] });
+  assert.deepEqual(figureFreshness(f.paths, f.files, receipt, changed), { state: 'stale', reasons: ['sourceSha256 changed'] });
 });
 
 test('imported GLBs are checked for intact files without comparing Kit generation inputs', t => {
   const f = fixture(t);
   const receipt = { status: 'completed', importedFrom: 'source/model.glb', glbSha256: sha256('glb'), cutoutSha256: sha256('cutout') };
-  assert.deepEqual(figureFreshness(f.files, receipt, null), { state: 'current', reasons: [], imported: true });
+  assert.deepEqual(figureFreshness(f.paths, f.files, receipt, null), { state: 'current', reasons: [], imported: true });
   writeFileSync(f.files.glb, 'changed');
-  assert.deepEqual(figureFreshness(f.files, receipt, null), { state: 'unavailable', reasons: ['GLB file changed'], imported: true });
+  assert.deepEqual(figureFreshness(f.paths, f.files, receipt, null), { state: 'unavailable', reasons: ['GLB file changed'], imported: true });
 });

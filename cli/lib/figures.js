@@ -23,6 +23,7 @@ import { sha256 } from './files.js';
 import { RefusedError, watchRefusals } from './sogni.js';
 import { edit, editEstimate, editModel } from './paint.js';
 import { clientSpending } from './spending.js';
+import { inspectAssetFile } from './integrity.js';
 
 export const FIGURE_MODELS = Object.freeze({
   matte: 'birefnet_image_background_removal_fp16',
@@ -59,18 +60,21 @@ export const figureFiles = (paths, key) => {
 /** Inputs that determine a Kit-generated figure's plate and mesh. */
 export function figureInputs(paths, plan, place, object, key) {
   const files = figureFiles(paths, key);
-  const photo = place.photo && existsSync(join(paths.dir, place.photo)) ? join(paths.dir, place.photo) : null;
+  const photoPath = place.photo ? join(paths.dir, place.photo) : null;
+  const photo = photoPath && inspectAssetFile(paths, photoPath).state === 'current' ? photoPath : null;
   const source = photo ?? (place.still ? join(paths.dir, place.still) : null);
-  const closeLook = !object.goes && object.reveal?.still && existsSync(join(paths.dir, object.reveal.still))
-    ? join(paths.dir, object.reveal.still) : null;
-  if (!source || !existsSync(source) || !existsSync(files.cutout)) return null;
+  const closeLookPath = !object.goes && object.reveal?.still ? join(paths.dir, object.reveal.still) : null;
+  const closeLook = closeLookPath && inspectAssetFile(paths, closeLookPath).state === 'current' ? closeLookPath : null;
+  const sourceAsset = source ? inspectAssetFile(paths, source) : null;
+  const cutoutAsset = inspectAssetFile(paths, files.cutout);
+  if (!sourceAsset || sourceAsset.state !== 'current' || cutoutAsset.state !== 'current') return null;
   const noun = object.figureNoun ?? headNoun(object.target || object.label);
   return {
     noun,
     source: source,
-    sourceSha256: sha256(readFileSync(source)),
-    maskSha256: sha256(readFileSync(files.cutout)),
-    ...(closeLook ? { closeLook, closeLookSha256: sha256(readFileSync(closeLook)) } : {}),
+    sourceSha256: sourceAsset.sha256,
+    maskSha256: cutoutAsset.sha256,
+    ...(closeLook ? { closeLook, closeLookSha256: inspectAssetFile(paths, closeLook).sha256 } : {}),
     prompt: platePrompt(object.figureLook ?? object.target ?? object.figureName ?? noun, { closeLook: Boolean(closeLook) }),
     quality: FIGURE_QUALITY,
     models: figureModels(plan),
@@ -78,13 +82,15 @@ export function figureInputs(paths, plan, place, object, key) {
 }
 
 /** Compare a receipt with current inputs and the artifacts that build serves. */
-export function figureFreshness(files, receipt, inputs) {
+export function figureFreshness(paths, files, receipt, inputs) {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return { state: 'missing', reasons: ['figure receipt is missing'] };
   const outputs = [];
-  if (!existsSync(files.glb)) outputs.push('GLB file is missing');
-  else if (receipt.glbSha256 && sha256(readFileSync(files.glb)) !== receipt.glbSha256) outputs.push('GLB file changed');
-  if (!existsSync(files.cutout)) outputs.push('figure cut-out is missing');
-  else if (receipt.cutoutSha256 && sha256(readFileSync(files.cutout)) !== receipt.cutoutSha256) outputs.push('figure cut-out changed');
+  const glb = inspectAssetFile(paths, files.glb, receipt.glbSha256 ? { expectedSha256: receipt.glbSha256 } : {});
+  const cutout = inspectAssetFile(paths, files.cutout, receipt.cutoutSha256 ? { expectedSha256: receipt.cutoutSha256 } : {});
+  if (glb.state === 'missing') outputs.push('GLB file is missing');
+  else if (glb.state !== 'current') outputs.push('GLB file changed');
+  if (cutout.state === 'missing') outputs.push('figure cut-out is missing');
+  else if (cutout.state !== 'current') outputs.push('figure cut-out changed');
 
   // Imported models are external inputs. Their receipt and output bytes can be
   // checked, but changes to a Kit plan must never trigger paid regeneration.
@@ -102,7 +108,7 @@ export function figureFreshness(files, receipt, inputs) {
   if (changed.length) return { state: 'stale', reasons: changed.map(field => `${field} changed`) };
 
   if (receipt.status === 'cut') {
-    if (!existsSync(files.plate) || !receipt.plateSha256 || sha256(readFileSync(files.plate)) !== receipt.plateSha256) {
+    if (!receipt.plateSha256 || inspectAssetFile(paths, files.plate, { expectedSha256: receipt.plateSha256 }).state !== 'current') {
       return { state: 'unavailable', reasons: ['figure plate is missing or changed'] };
     }
     return { state: 'cut', reasons: [] };

@@ -11,6 +11,7 @@ import { copyInto, readJson, writeJson, sha256File } from '../lib/files.js';
 import { buildInputsHash, buildOutputsHash } from '../lib/build-freshness.js';
 import { narrationInputs, conversationInputs, musicInputs, staleAudio } from '../lib/audio-freshness.js';
 import { selectionForBuild } from '../lib/selection-state.js';
+import { inspectAssetFile } from '../lib/integrity.js';
 import { listTakes, approvedTake, filmState, readVerdicts, readNotes } from '../lib/takes.js';
 import { canvasByName, delivered } from '../lib/h3.js';
 import { isDraft, isPartnerFilm } from '../lib/seedance.js';
@@ -107,11 +108,11 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   const manifestPath = join(out, '.manifest.json');
   const manifest = force ? {} : readJson(manifestPath, {});
   const fresh = (key, source, files) => !force && manifest[key]?.source === source && manifest[key]?.recipe === RECIPE && files.every(existsSync) &&
-    (!manifest[key]?.outputsHash || manifest[key].outputsHash === buildOutputsHash(files));
+    (!manifest[key]?.outputsHash || manifest[key].outputsHash === buildOutputsHash(paths, files));
   const rememberOutputs = (key, files) => {
     if (!manifest[key]) return;
     manifest[key].outputs = files.map(file => relative(out, file).split('\\').join('/'));
-    manifest[key].outputsHash = buildOutputsHash(files);
+    manifest[key].outputsHash = buildOutputsHash(paths, files);
     manifest[key].outputsStat = files.map(file => { const stat = statSync(file); return { size: stat.size, mtimeMs: stat.mtimeMs }; });
   };
   const verdicts = readVerdicts(paths);
@@ -135,7 +136,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     }
     if (!take) { missing.push({ film: film.id, kind: film.kind, state: filmState(takes) }); continue; }
     if (!existsSync(take.files.video)) throw new Error(`${film.id} take ${take.take} is ${take.verdict?.verdict === 'approved' ? 'approved' : 'the draft'} but its file is gone: ${shown(take.files.video)}`);
-    if (sha256File(take.files.video) !== take.sha) throw new Error(`${film.id} take ${take.take} no longer matches the file that was rendered (SHA-256 changed)`);
+    if (inspectAssetFile(paths, take.files.video, { expectedSha256: take.sha }).state !== 'current') throw new Error(`${film.id} take ${take.take} no longer matches the file that was rendered (SHA-256 changed)`);
     const base = join(out, 'films', film.id);
     const main = `${base}.mp4`, half = `${base}-720.mp4`;
     // A take rendered from a push-in's crop gets its push-in in front.
@@ -185,7 +186,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     const source = worldFile(paths, place.still, `places.${place.id}.still`);
     if (!existsSync(source)) throw new Error(`Place "${place.id}": ${place.still} is missing. Run: node world ingest`);
     const target = join(out, 'stills', `${place.id}.webp`);
-    const sha = sha256File(source);
+    const sha = inspectAssetFile(paths, source).sha256;
     if (!fresh(`stills/${place.id}.webp`, sha, [target])) {
       await writeServedStill(source, target);
       manifest[`stills/${place.id}.webp`] = { source: sha, recipe: RECIPE };
@@ -204,7 +205,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     const receipt = existsSync(receiptPath) ? readJson(receiptPath) : null;
     const inputs = conversationInputs(plan, paths, place) ?? narrationInputs(plan, paths, place);
     const artifact = receipt?.mp3 ? worldPath(paths, paths.audio, 'narration', receipt.mp3) : null;
-    const stale = staleAudio(receipt, inputs, artifact);
+    const stale = staleAudio(receipt, inputs, artifact, paths);
     const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
       const target = join(out, 'audio', `narration-${place.id}.mp3`);
@@ -256,7 +257,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     // In their own folder: a place may be called what an object's close look is (<place>-<object>).
     mkdirSync(join(out, 'stills', 'reveals'), { recursive: true });
     const target = join(out, 'stills', 'reveals', `${key}.webp`);
-    const sha = sha256File(source);
+    const sha = inspectAssetFile(paths, source).sha256;
     if (!fresh(`stills/reveals/${key}.webp`, sha, [target])) {
       await writeServedStill(source, target);
       manifest[`stills/reveals/${key}.webp`] = { source: sha, recipe: RECIPE };
@@ -266,7 +267,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     const receiptPath = worldPath(paths, paths.audio, 'narration', 'reveals', `${key}.json`);
     const receipt = reveal.line && existsSync(receiptPath) ? readJson(receiptPath) : null;
     const artifact = receipt?.mp3 ? worldPath(paths, paths.audio, 'narration', 'reveals', receipt.mp3) : null;
-    const stale = staleAudio(receipt, narrationInputs(plan, paths, revealNarration.get(key)), artifact);
+    const stale = staleAudio(receipt, narrationInputs(plan, paths, revealNarration.get(key)), artifact, paths);
     const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
       const audio = join(out, 'audio', `narration-reveal-${key}.mp3`);
@@ -290,7 +291,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
       const web = WEB_AUDIO.includes(extname(source).toLowerCase());
       const target = join(out, 'audio', `music-${place.id}${web ? extname(source) : '.mp3'}`);
       mkdirSync(join(out, 'audio'), { recursive: true });
-      const sha = sha256File(source);
+      const sha = inspectAssetFile(paths, source).sha256;
       if (web) copyAsset(source, target);
       else if (!fresh(rel(out, target), sha, [target])) {
         say.step(`Encoding ${place.music.file} as MP3`);
@@ -308,7 +309,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   if (plan.music) {
     const receiptPath = worldPath(paths, paths.audio, 'music', 'music.json');
     const receipt = existsSync(receiptPath) ? readJson(receiptPath) : null;
-    const stale = staleAudio(receipt, musicInputs(plan.music), receipt?.mp3 ? worldPath(paths, paths.audio, 'music', receipt.mp3) : null);
+    const stale = staleAudio(receipt, musicInputs(plan.music), receipt?.mp3 ? worldPath(paths, paths.audio, 'music', receipt.mp3) : null, paths);
     const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
       const target = join(out, 'audio', 'music.mp3');
@@ -330,7 +331,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     if (!wantsFigure(object)) continue;
     const files = figureFiles(paths, key);
     const receipt = readJson(files.receipt, null);
-    const freshness = figureFreshness(files, receipt, figureInputs(paths, plan, place, object, key));
+    const freshness = figureFreshness(paths, files, receipt, figureInputs(paths, plan, place, object, key));
     if (freshness.state !== 'current') {
       missing.push({ film: `figure ${key}`, kind: 'figure', state: freshness.state, reasons: freshness.reasons, imported: freshness.imported ?? false });
       continue;
@@ -346,7 +347,8 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   const places = plan.places.map(place => {
     const loop = films.get(loopId(place.id));
     const stillPath = place.still ? worldFile(paths, place.still, `places.${place.id}.still`) : null;
-    const stillSha256 = stillPath && existsSync(stillPath) ? sha256File(stillPath) : null;
+    const stillAsset = stillPath ? inspectAssetFile(paths, stillPath) : null;
+    const stillSha256 = stillAsset?.state === 'current' ? stillAsset.sha256 : null;
     const hotspots = [];
     for (const object of place.objects) {
       const entry = films.get(filmId(place.id, object.id));
