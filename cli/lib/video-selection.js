@@ -215,7 +215,10 @@ export function trackingArtifactsAvailable(paths, receipt) {
     inspectAssetFile(paths, outlines, { expectedSha256: receipt.outlinesSha256 }).state === 'current';
 }
 
-/** Inspect a saved track without making optional tracking a build blocker. */
+/**
+ * Return reasons for stale or unusable optional tracking so status can explain it;
+ * builds use only current outlines and otherwise keep the fixed still outline.
+ */
 export function inspectTracking(paths, key, sourceSha256, select) {
   const file = worldPath(paths, paths.selections, key + '.video.json');
   if (!existsSync(file)) return null; // Tracking is optional until requested.
