@@ -53,8 +53,10 @@ export async function run(argv) {
     const files = figureFiles(paths, key);
     const previous = readJson(files.receipt, null);
     const inputs = figureInputs(paths, plan, place, object, key);
+    // Use the same freshness decision as status; --force remains the explicit regeneration override.
     const state = figureFreshness(paths, files, previous, inputs);
     if (!values.force && (state.state === 'current' || (values.cutouts && state.state === 'cut'))) continue;
+    // Imported models cannot be regenerated from plan inputs; restore their files instead of submitting paid jobs.
     if (previous?.importedFrom) {
       log.warn(`${key}: imported GLB is unavailable (${state.reasons.join('; ')}); restore the imported files before building`);
       continue;
@@ -81,6 +83,7 @@ export async function run(argv) {
         continue;
       }
       // The lossless original when there is one: the crop is what the plate is drawn from.
+      // Persist the shared input fields verbatim so rerun checks compare the inputs used for this plate.
       const { source, closeLook, ...figureInputFields } = inputs;
       const noun = object.figureNoun ?? headNoun(object.target || object.label);
       const prompt = figureInputFields.prompt;
