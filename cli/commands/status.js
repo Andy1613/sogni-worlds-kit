@@ -45,6 +45,7 @@ export function gather(id) {
   const tracking = [];
   const filmById = new Map(films.map(film => [film.id, film]));
   for (const place of plan.places) {
+    // Only a usable still hash can keep an outline current; tracking also depends on the approved loop take.
     const stillPath = place.still ? worldFile(paths, place.still, `places.${place.id}.still`) : null;
     const stillAsset = stillPath ? inspectAssetFile(paths, stillPath) : null;
     const stillSha256 = stillAsset?.state === 'current' ? stillAsset.sha256 : null;
@@ -106,6 +107,7 @@ export function gather(id) {
   const narrated = plan.places.filter(p => p.narration?.lines?.length);
   const spoken = [...narrated, ...revealSpeech(plan)];
   const narrationNeeded = spoken.filter(p => !existsSync(worldPath(paths, paths.audio, 'narration', ...(p.reveal ? ['reveals'] : []), `${p.id}.json`))).map(p => p.id);
+  // Keep missing receipts separate from completed audio whose inputs or saved file have gone stale.
   const staleNarration = [];
   for (const place of spoken) {
     const inputs = conversationInputs(plan, paths, place) ?? narrationInputs(plan, paths, place);
@@ -127,6 +129,7 @@ export function gather(id) {
   const staleMusicReasons = staleAudio(musicReceipt, musicInputs(plan.music), musicReceipt?.mp3 ? worldPath(paths, paths.audio, 'music', musicReceipt.mp3) : null, paths);
   // A collectible with an outline and no 3D figure yet (node world figures).
   const figuresNeeded = [], staleFigures = [], unavailableFigures = [];
+  // A changed generation input is stale; missing or unverifiable figure files are unavailable.
   for (const place of plan.places) for (const object of place.objects ?? []) {
     if (!wantsFigure(object)) continue;
     const key = filmId(place.id, object.id), files = figureFiles(paths, key);
@@ -187,7 +190,7 @@ export function nextAction(s) {
   if (lapsed.length) return { why: `the approved draft of ${lapsed.map(d => d.film).join(', ')} can't be made at 1080p any more (${lapsed[0].lapsed})`, command: `node world render ${id} ${lapsed.map(d => `--only ${d.film}`).join(' ')}   — a new draft; once the person approves it, render again to make it at 1080p` };
   const canary = s.canary && !['approved', 'none'].includes(s.canary.state) ? canaryNext(s.canary, id) : null;
   if (canary && s.canary.state !== 'unjudged') return canary;
-  // Keep historical takes in status. Only films without a current take need this shortcut.
+  // Keep historical takes visible; suggest a retake only when that film has no current take.
   const unrendered = new Set(s.byState.unrendered);
   const stale = (s.staleTakes ?? []).filter(t => unrendered.has(t.film));
   if (stale.length) {
@@ -210,6 +213,7 @@ export function nextAction(s) {
   if (s.byState.failed.length) return { why: `${s.byState.failed.join(', ')} failed to render`, command: `node world render ${id} --only ${s.byState.failed.join(' --only ')}` };
   if (canary) return canary;
   if (s.byState.unrendered.length) return { why: `${s.byState.unrendered.length} film${s.byState.unrendered.length === 1 ? '' : 's'} not rendered yet`, command: `node world quote ${id}   — then: node world render ${id}` };
+  // Repair downstream audio and asset dependencies before allowing a build from stale inputs.
   if (s.staleNarration?.length) return { why: `${s.staleNarration[0].key} narration no longer matches its inputs (${s.staleNarration[0].reasons.join('; ')})`, command: `node world narrate ${id} --only ${s.staleNarration[0].key}` };
   if (s.staleMusic?.length) return { why: `music no longer matches its inputs (${s.staleMusic[0].reasons.join('; ')})`, command: `node world music ${id} --retake` };
   if (s.narrationNeeded.length) return { why: `narration for ${s.narrationNeeded.length} place${s.narrationNeeded.length === 1 ? '' : 's'} or close look${s.narrationNeeded.length === 1 ? '' : 's'} not recorded`, command: `node world narrate ${id}` };
@@ -284,6 +288,7 @@ export async function run(argv) {
   const narrationState = !spoken ? 'none planned'
     : `${spoken - s.narrationNeeded.length} of ${spoken} recorded (${s.narratedPlaces} place${s.narratedPlaces === 1 ? '' : 's'}, ${s.revealLines ?? 0} close look${s.revealLines === 1 ? '' : 's'})`;
   const musicState = !s.hasMusic ? 'none planned' : s.musicNeeded ? 'to make' : 'made';
+  // Keep the summary compact while listing each stale or unavailable asset with its reason below.
   log.info(`audio       narration ${narrationState}${s.staleNarration?.length ? `, ${s.staleNarration.length} stale` : ''}; music ${musicState}${s.staleMusic?.length ? ', stale' : ''}`);
   for (const stale of [...(s.staleNarration ?? []), ...(s.staleMusic ?? [])]) log.info(`stale       audio ${stale.key}: ${stale.reasons.join('; ')}`);
   if (s.tracking?.length) {
