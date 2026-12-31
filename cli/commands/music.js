@@ -87,9 +87,11 @@ export async function run(argv) {
     }
   }
   const existing = existsSync(journalPath) ? readJson(journalPath) : null;
+  // Share the generated-score fingerprint with status so changed inputs do not look complete.
   const inputs = musicInputs(music);
   const stale = staleAudio(existing, inputs, existing?.mp3 ? worldPath(paths, dir, existing.mp3) : null, paths);
   if (stale && !values.retake) {
+    // Keep the prior receipt and audio reviewable while making room for the replacement take.
     log.info(`Music inputs changed (${stale.join('; ')}); keeping the previous take and composing again`);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     for (const name of ['music.json', 'music.raw.mp3', 'music.mp3']) {
