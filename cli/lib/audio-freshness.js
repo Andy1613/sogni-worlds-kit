@@ -36,6 +36,7 @@ function voiceInput(plan, paths, name) {
       let meta;
       try { meta = JSON.parse(readFileSync(metaFile, 'utf8')); } catch { meta = null; }
       const inspected = inspectAssetFile(paths, anchor);
+      // A stale sentinel invalidates prior receipts when the designed sample or its metadata no longer matches.
       referenceSha256 = meta?.design === String(voice.design) && meta?.script === sample && inspected.state === 'current'
         ? inspected.sha256 : 'stale-designed-voice';
     }
@@ -95,6 +96,7 @@ export function staleAudio(receipt, current, artifactPath, paths) {
     else if (receipt.sha256 && inspected.sha256 !== receipt.sha256) reasons.push('audio file changed');
   }
   if (receipt.inputsHash) return receipt.inputsHash === current.inputsHash ? (reasons.length ? reasons : null) : [...reasons, 'audio inputs changed'];
+  // Older receipts lack a combined hash, so compare only the fields they actually recorded.
   if (current.parts) for (const [index, part] of current.parts.entries()) {
     if (!part.receiptPath || !existsSync(part.receiptPath)) continue;
     let partReceipt;
