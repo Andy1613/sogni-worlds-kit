@@ -107,8 +107,10 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   cleanPartials(join(out, 'films'));
   const manifestPath = join(out, '.manifest.json');
   const manifest = force ? {} : readJson(manifestPath, {});
+  // Keep old manifests compatible; hash-check output bytes whenever a manifest has a recorded hash.
   const fresh = (key, source, files) => !force && manifest[key]?.source === source && manifest[key]?.recipe === RECIPE && files.every(existsSync) &&
     (!manifest[key]?.outputsHash || manifest[key].outputsHash === buildOutputsHash(paths, files));
+  // Save byte hashes for reuse checks and file stats for the build status check.
   const rememberOutputs = (key, files) => {
     if (!manifest[key]) return;
     manifest[key].outputs = files.map(file => relative(out, file).split('\\').join('/'));
@@ -136,6 +138,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     }
     if (!take) { missing.push({ film: film.id, kind: film.kind, state: filmState(takes) }); continue; }
     if (!existsSync(take.files.video)) throw new Error(`${film.id} take ${take.take} is ${take.verdict?.verdict === 'approved' ? 'approved' : 'the draft'} but its file is gone: ${shown(take.files.video)}`);
+    // Keep approval tied to the exact rendered bytes, even if a take file changed in place.
     if (inspectAssetFile(paths, take.files.video, { expectedSha256: take.sha }).state !== 'current') throw new Error(`${film.id} take ${take.take} no longer matches the file that was rendered (SHA-256 changed)`);
     const base = join(out, 'films', film.id);
     const main = `${base}.mp4`, half = `${base}-720.mp4`;
@@ -186,6 +189,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     const source = worldFile(paths, place.still, `places.${place.id}.still`);
     if (!existsSync(source)) throw new Error(`Place "${place.id}": ${place.still} is missing. Run: node world ingest`);
     const target = join(out, 'stills', `${place.id}.webp`);
+    // The source fingerprint decides whether the already-served still can be reused.
     const sha = inspectAssetFile(paths, source).sha256;
     if (!fresh(`stills/${place.id}.webp`, sha, [target])) {
       await writeServedStill(source, target);
@@ -205,6 +209,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     const receipt = existsSync(receiptPath) ? readJson(receiptPath) : null;
     const inputs = conversationInputs(plan, paths, place) ?? narrationInputs(plan, paths, place);
     const artifact = receipt?.mp3 ? worldPath(paths, paths.audio, 'narration', receipt.mp3) : null;
+    // Reuse speech only while its receipt still matches current text, voice and reference inputs.
     const stale = staleAudio(receipt, inputs, artifact, paths);
     const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
@@ -257,6 +262,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     // In their own folder: a place may be called what an object's close look is (<place>-<object>).
     mkdirSync(join(out, 'stills', 'reveals'), { recursive: true });
     const target = join(out, 'stills', 'reveals', `${key}.webp`);
+    // Close-look stills use the same source-fingerprint rule as place stills.
     const sha = inspectAssetFile(paths, source).sha256;
     if (!fresh(`stills/reveals/${key}.webp`, sha, [target])) {
       await writeServedStill(source, target);
@@ -267,6 +273,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     const receiptPath = worldPath(paths, paths.audio, 'narration', 'reveals', `${key}.json`);
     const receipt = reveal.line && existsSync(receiptPath) ? readJson(receiptPath) : null;
     const artifact = receipt?.mp3 ? worldPath(paths, paths.audio, 'narration', 'reveals', receipt.mp3) : null;
+    // A close-look line is served only when its recording receipt still matches that line and voice.
     const stale = staleAudio(receipt, narrationInputs(plan, paths, revealNarration.get(key)), artifact, paths);
     const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
@@ -291,6 +298,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
       const web = WEB_AUDIO.includes(extname(source).toLowerCase());
       const target = join(out, 'audio', `music-${place.id}${web ? extname(source) : '.mp3'}`);
       mkdirSync(join(out, 'audio'), { recursive: true });
+      // Keep owned music tied to its source bytes; encoded formats can then reuse only matching output.
       const sha = inspectAssetFile(paths, source).sha256;
       if (web) copyAsset(source, target);
       else if (!fresh(rel(out, target), sha, [target])) {
@@ -309,6 +317,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   if (plan.music) {
     const receiptPath = worldPath(paths, paths.audio, 'music', 'music.json');
     const receipt = existsSync(receiptPath) ? readJson(receiptPath) : null;
+    // Generated world music follows the same receipt check as narration before it is served.
     const stale = staleAudio(receipt, musicInputs(plan.music), receipt?.mp3 ? worldPath(paths, paths.audio, 'music', receipt.mp3) : null, paths);
     const recording = stale ? null : recordedAudio(paths, receiptPath, receipt);
     if (recording) {
@@ -331,6 +340,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
     if (!wantsFigure(object)) continue;
     const files = figureFiles(paths, key);
     const receipt = readJson(files.receipt, null);
+    // Imported figures need intact output files; generated figures must also match current generation inputs.
     const freshness = figureFreshness(paths, files, receipt, figureInputs(paths, plan, place, object, key));
     if (freshness.state !== 'current') {
       missing.push({ film: `figure ${key}`, kind: 'figure', state: freshness.state, reasons: freshness.reasons, imported: freshness.imported ?? false });
@@ -347,6 +357,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   const places = plan.places.map(place => {
     const loop = films.get(loopId(place.id));
     const stillPath = place.still ? worldFile(paths, place.still, `places.${place.id}.still`) : null;
+    // Only a current still fingerprint can validate a saved outline for this hotspot.
     const stillAsset = stillPath ? inspectAssetFile(paths, stillPath) : null;
     const stillSha256 = stillAsset?.state === 'current' ? stillAsset.sha256 : null;
     const hotspots = [];
@@ -355,6 +366,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
       if (!entry || reveals[filmId(place.id, object.id)] === null) continue;
       const selectionPath = worldPath(paths, paths.selections, `${place.id}-${object.id}.json`);
       const savedSelection = existsSync(selectionPath) ? readJson(selectionPath) : null;
+      // A stale outline is omitted, while the hotspot can still use its configured click position.
       const state = object.select ? selectionForBuild(savedSelection, object.select, stillSha256) : { selection: savedSelection, stale: null };
       const selection = state.selection;
       if (state.stale) staleOutlines.push({ key: `${place.id}-${object.id}`, reasons: state.stale.reasons });
@@ -418,6 +430,7 @@ export async function buildWorld({ paths, plan, force = false, drafts = false, s
   writeJson(manifestPath, manifest);
   if (!issues.length && !delivery.length) {
     writeJson(join(out, 'world.json'), world);
+    // Record the input fingerprint only after validation succeeds, so a rejected world cannot look current.
     manifest.worldInputsHash = buildInputsHash(paths, plan);
     manifest.worldSha256 = sha256File(join(out, 'world.json'));
     // A draft cannot replace the last approved build's cost selection.
