@@ -22,6 +22,7 @@ export const usage = `node world select [world] [--only <place>-<object> ...] [-
 export const SAM_MODEL = 'sam3_image_segment_bf16';
 export const SAM_LONG_EDGE = 1536;
 
+// samPrompt lives in selection-state.js so selection and freshness checks fingerprint the exact SAM request.
 /** The still, resampled once (Lanczos) so its long edge is 1536 px — SAM reads at most 2048. */
 async function samSource(paths, place) {
   const still = readFileSync(worldFile(paths, place.still, `places.${place.id}.still`));
